@@ -1,0 +1,5 @@
+# Prebuilt-first installer with source fallback
+
+The `curl | bash` installer first downloads a Prebuilt binary matching the user's OS/arch from GitHub Releases (built by GitHub Actions on tag — free for public repos, including macOS runners). If no prebuilt matches or the download fails, it falls back to compiling from source: the doomgeneric engine code is downloaded at install time (pinned to a specific upstream commit, never floating) and compiled together with the backend from this repo. Downloading a prebuilt was chosen over always-building because a compiler is not a given on user machines and a 200KB download beats a 30-second build; the source fallback keeps the install working on unusual architectures. The engine source is deliberately **not vendored in this repo** — the repo contains only the wrapper/backend we author, and the pinned upstream commit makes builds reproducible anyway.
+
+**Consequences**: every supported platform needs a CI build target or the fallback silently becomes the primary path there; Windows is WSL-only in v1, so Linux prebuilts cover it.

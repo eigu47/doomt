@@ -1,0 +1,6 @@
+# doomt build artifacts
+build/
+/doomt
+
+# editor droppings
+*.swp

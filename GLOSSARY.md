@@ -34,3 +34,11 @@ _Avoid_: ROM, game data
 **OPL music**:
 In-game music synthesized by emulating the original Yamaha OPL2 chip (single-file Nuked-OPL3 emulator) inside the miniaudio stream. No soundfonts or external deps.
 _Avoid_: MIDI music, soundtrack
+
+**Controls screen**:
+The key-layout help shown once at first launch (a marker file in the game's data directory records having seen it), before the engine starts, waiting on Enter. Also available with `doomt --controls`.
+_Avoid_: tutorial, splash screen
+
+**Kitty keyboard protocol**:
+The terminal extension doomt requests at startup (`CSI >11u`) so keys arrive as codes with explicit press/repeat/release event types. Without it, terminals send only legacy bytes and presses, and the parser falls back to timed releases extended by auto-repeat.
+_Avoid_: kitty protocol support claims (we only *request* it; unsupported terminals ignore the request)

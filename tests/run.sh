@@ -1,16 +1,22 @@
 #!/bin/sh
-# doomt test runner — build smoke and binary-CLI smoke.
+# doomt test runner — build smoke, binary-CLI smoke, Seam 1 contract
+# tests, and the Seam 2 pty end-to-end smoke.
 #
-# These are the ticket-01 acceptance tests:
+# Ticket-01 acceptance tests (build, --version/--help, fail-fast
+# paths), ticket-02 video contract tests, and ticket-03 input/loop
+# contract tests + pty smoke:
 #   - make fetches the engine at the Engine pin and compiles one doomt binary
 #   - doomt --version prints the project version
 #   - doomt --help lists known flags
 #   - missing compiler / failed engine download fail fast with clear messages
+#   - video contract: framebuffer in -> exact escape-stream out
+#   - input contract: raw key bytes in -> key events out (fake clock)
+#   - loop pacing: frames one frame-time apart under a fake clock
+#   - pty smoke: controls screen, gameplay input, clean teardown
 #
-# (The spec's named seams — the DG contract and the pty smoke — get their
-# own suites with topics 02 and 03; this file predates those hooks.)
-#
-# Everything here runs without a terminal, a WAD, or an audio device.
+# Everything but the pty smoke runs without a terminal, a WAD, or an
+# audio device; the pty smoke needs python3 and a WAD (it skips with a
+# clear note when either is missing).
 
 set -u
 cd "$(dirname "$0")/.."
@@ -50,6 +56,7 @@ check "--help exits 0" test "$help_rc" -eq 0
 check_match "--help mentions --version" '--version' "$help_out"
 check_match "--help mentions --help" '--help' "$help_out"
 check_match "--help mentions --test-pattern" '--test-pattern' "$help_out"
+check_match "--help mentions --controls" '--controls' "$help_out"
 
 # --- --test-pattern: the renderer demo, sized to the terminal -----------------
 # COLUMNS/LINES stand in for a real terminal size (main.c probes the pty
@@ -96,13 +103,38 @@ rm -rf "$scratchdir" "$scratchdir".tar.gz
 check "engine download failure exits nonzero" test "$bad_net_rc" -ne 0
 check_match "failed-fetch message names the problem" 'download|network' "$bad_net"
 
-# --- Seam 1: video module contract tests -------------------------------------
+# --- Seam 1: contract tests (pure modules, fake clock) -------------------------
 
-check "video contract tests compile" make -s build/videotest
-video_out=$(./build/videotest 2>&1); video_rc=$?
-check "video contract tests pass" test "$video_rc" -eq 0
-if [ "$video_rc" -ne 0 ]; then
-  printf '%s\n' "$video_out" | grep '^not ok' >&2 || true
+# contract_suite <name> <target>
+contract_suite() {
+  name=$1; target=$2
+  if make -s "$target"; then
+    out=$("./$target" 2>&1); rc=$?
+    check "$name contract tests pass" test "$rc" -eq 0
+    if [ "$rc" -ne 0 ]; then
+      printf '%s\n' "$out" | grep '^not ok' >&2 || true
+    fi
+  else
+    bad "$name contract tests compile"
+  fi
+}
+
+contract_suite video build/videotest
+contract_suite input build/inputtest
+contract_suite "loop pacing" build/looptest
+
+# --- Seam 2: pty end-to-end smoke ----------------------------------------------
+
+if command -v python3 >/dev/null 2>&1; then
+  pty_out=$(python3 tests/ptytest.py 2>&1); pty_rc=$?
+  if [ "$pty_rc" -eq 0 ]; then
+    ok "pty smoke passes"
+  else
+    bad "pty smoke passes"
+    printf '%s\n' "$pty_out" | grep -E '^(not ok|Traceback)' >&2 || printf '%s\n' "$pty_out" >&2
+  fi
+else
+  echo "skip - pty smoke (python3 not on PATH)"
 fi
 
 # Rest of the suite assumes a built binary; leave it behind.

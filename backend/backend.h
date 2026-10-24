@@ -41,5 +41,10 @@ int backend_video_refresh(struct video_output *vo);
 /* Release the frame buffer. Safe to call on an unopened output. */
 void backend_video_close(struct video_output *vo);
 
+/* Nonzero once the game should stop looping: the user asked out
+ * (Ctrl-C, SIGTERM) or the engine ended its loop (menu quit).
+ */
+int backend_should_quit(void);
+
 #endif /* DOOMT_BACKEND_H */
 

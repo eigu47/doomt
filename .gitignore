@@ -1,6 +1,7 @@
 # doomt build artifacts
 build/
 /doomt
+__pycache__/
 
 # editor droppings
 *.swp

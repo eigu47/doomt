@@ -1,0 +1,236 @@
+# ptytest.py — the pty end-to-end smoke (the spec's second named seam).
+# The real doomt binary runs attached to a pseudo-terminal; a scripted
+# key stream goes in and the suite asserts:
+#
+#   - the controls screen shows at first launch (and only then)
+#   - frames are produced while the game runs
+#   - input changes what's on screen (holding W moves the view)
+#   - the game exits cleanly (menu quit, and Ctrl-C) with the terminal
+#     fully restored (cursor shown, alternate screen left, keyboard
+#     protocol popped)
+#
+# Needs a WAD (the Shareware WAD): pass its directory as DOOMWADDIR or
+# place doom1.wad in ~/.local/share/doomt/. Without one, the no-WAD
+# flow still runs (controls screen + clean teardown) and the playable
+# checks are skipped with a note.
+#
+# Run directly (python3 tests/ptytest.py) or via make test.
+# Exit code 0 = pass, 1 = failure.
+
+import os, pty, sys, time, select, subprocess, struct, termios, fcntl, tempfile
+
+BINARY = os.path.join(os.path.dirname(__file__), "..", "doomt")
+COLS, ROWS = 80, 24
+
+passes = 0
+fails = 0
+skips = 0
+
+def ok(name):
+    global passes
+    passes += 1
+    print("ok - %s" % name)
+
+def bad(name):
+    global fails
+    fails += 1
+    print("not ok - %s" % name)
+
+def skip(name):
+    global skips
+    skips += 1
+    print("skip - %s" % name)
+
+def check(cond, name):
+    if cond:
+        ok(name)
+    else:
+        bad(name)
+
+class Game:
+    """doomt attached to a pty, driven by timed byte bursts."""
+
+    def __init__(self, args=None, data_home=None):
+        env = dict(os.environ)
+        if data_home is not None:
+            env["HOME"] = data_home
+        env.setdefault("TERM", "xterm-256color")
+        env.setdefault("COLORTERM", "truecolor")
+        env.setdefault("LANG", "C.UTF-8")
+        self.master, slave = pty.openpty()
+        # a fixed window size so the rendered geometry is predictable
+        fcntl.ioctl(slave, termios.TIOCSWINSZ,
+                    struct.pack("HHHH", ROWS, COLS, 0, 0))
+        self.proc = subprocess.Popen([BINARY] + (args or []), stdin=slave,
+            stdout=slave, stderr=slave, env=env, close_fds=True)
+        os.close(slave)
+        self.out = b""
+
+    def pump(self, seconds):
+        deadline = time.time() + seconds
+        while time.time() < deadline:
+            r, _, _ = select.select([self.master], [], [], 0.02)
+            if r:
+                try:
+                    data = os.read(self.master, 65536)
+                except OSError:
+                    break
+                if not data:
+                    break
+                self.out += data
+
+    def send(self, burst, pause=0.4):
+        """Send one key burst, then read `pace` seconds of output."""
+        os.write(self.master, burst)
+        self.pump(pause)
+
+    def wait_exit(self, timeout=10.0):
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            self.pump(0.1)
+            if self.proc.poll() is not None:
+                self.pump(0.2)
+                return True
+        return False
+
+    def kill(self):
+        if self.proc.poll() is None:
+            self.proc.kill()
+        self.proc.wait()
+        try:
+            os.close(self.master)
+        except OSError:
+            pass
+
+def find_wad():
+    d = os.environ.get("DOOMWADDIR")
+    if d and os.path.exists(os.path.join(d, "doom1.wad")):
+        return os.path.join(d, "doom1.wad")
+    home = os.path.expanduser("~")
+    p = os.path.join(home, ".local/share/doomt/doom1.wad")
+    return p if os.path.exists(p) else None
+
+def picture_changed(before, after):
+    """Different final-frame content means the game state moved."""
+    return len(before) > 0 and len(after) > 0 and before != after
+
+def start_game(g):
+    """From the title screen: Enter accepts the menu, picks new game,
+    episode 1 and skill 1, and lands in a game."""
+    for _ in range(4):
+        g.send(b"\r", 1.0)
+
+def quit_via_menu(g):
+    """Esc opens the menu; walk down to Quit, confirm."""
+    g.send(b"\033", 0.8)
+    g.send(b"\x1b[B" * 5, 0.8)
+    g.send(b"\r", 1.0)
+    g.send(b"y", 2.0)
+    return g.wait_exit()
+
+def check_teardown(game):
+    """The terminal must be fully restored, with nothing after."""
+    for marker in (b"\033[<u", b"\033[?25h", b"\033[?1049l"):
+        check(marker in game.out, "teardown restores (%s)" % marker.decode("ascii"))
+    tail = game.out[game.out.rfind(b"\033[?1049l") + 8:]
+    check(len(tail) < 4, "no output after teardown")
+
+def test_no_wad_flow():
+    """Controls screen on first launch only; clean teardown even when
+    the engine errors out for a missing WAD."""
+    home = tempfile.mkdtemp(prefix="doomt-pty-")
+    g = Game(data_home=home)
+    g.pump(1.5)
+    check(b"Press Enter to play" in g.out,
+        "first launch shows the controls screen")
+    g.send(b"\n", 2.0)
+    marker = os.path.join(home, ".local/share/doomt/controls-shown")
+    check(os.path.exists(marker),
+        "the controls screen leaves its first-launch marker")
+    exited = g.wait_exit(10.0)
+    check(exited, "a missing WAD still exits (no hang, no kill needed)")
+    if exited:
+        check(g.proc.poll() != 0, "the missing-WAD error is reported nonzero")
+    check(b"\033[?1049l" in g.out and b"\033[?25h" in g.out,
+        "teardown restores cursor and screen")
+    g.kill()
+
+    # Second launch with the same data home: no controls screen again.
+    g2 = Game(data_home=home)
+    g2.pump(1.5)
+    check(b"Press Enter to play" not in g2.out,
+        "second launch skips the controls screen")
+    g2.kill()
+
+def test_playable_flow(wad):
+    """Title -> start a game -> move -> quit through the menu."""
+    home = tempfile.mkdtemp(prefix="doomt-pty-")
+    g = Game(["-iwad", wad], data_home=home)
+    try:
+        g.pump(1.5)
+        check(b"Press Enter to play" in g.out,
+            "playable flow: controls screen shows on a fresh home")
+        g.send(b"\n", 2.0)  # dismiss controls
+        frames_before = len(g.out)
+        g.pump(1.5)
+        check(len(g.out) > frames_before + 1000,
+            "playable flow: the title screen renders frames")
+        title_tail = g.out[-4000:]
+
+        start_game(g)
+        check(picture_changed(title_tail, g.out[-4000:]),
+            "playable flow: menus and game change the picture")
+
+        # Hold W via a repeated keystroke stream (real terminals
+        # auto-repeat): the view must move.
+        before = g.out[-4000:]
+        for _ in range(10):
+            os.write(g.master, b"w")
+            time.sleep(0.03)
+        g.pump(1.5)
+        check(picture_changed(before, g.out[-4000:]),
+            "playable flow: holding W changes the view")
+
+        check(quit_via_menu(g), "playable flow: menu quit exits cleanly")
+        if g.proc.poll() is not None:
+            check(g.proc.poll() == 0, "playable flow: exit code 0")
+        check_teardown(g)
+    finally:
+        g.kill()
+
+def test_ctrl_c_flow(wad):
+    """Ctrl-C mid-game exits cleanly with the terminal restored."""
+    home = tempfile.mkdtemp(prefix="doomt-pty-")
+    g = Game(["-iwad", wad], data_home=home)
+    try:
+        g.pump(1.5)
+        g.send(b"\n", 2.0)
+        start_game(g)
+        g.send(b"\003", 2.0)  # Ctrl-C
+        check(g.wait_exit(), "Ctrl-C exits cleanly")
+        check(b"\033[?1049l" in g.out and b"\033[?25h" in g.out,
+            "Ctrl-C teardown restores the terminal")
+    finally:
+        g.kill()
+
+def main():
+    wad = find_wad()
+
+    test_no_wad_flow()
+
+    if wad:
+        test_playable_flow(wad)
+        test_ctrl_c_flow(wad)
+    else:
+        skip("playable pty flow (no WAD found: set DOOMWADDIR or put "
+             "doom1.wad in ~/.local/share/doomt/)")
+
+    print()
+    if fails > 0:
+        print("%d test(s) failed (%d passed, %d skipped)" % (fails, passes, skips))
+        return 1
+    print("all tests passed (%d passed, %d skipped)" % (passes, skips))
+    return 0
+
+if __name__ == "__main__":
+    sys.exit(main())

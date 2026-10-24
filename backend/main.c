@@ -1,17 +1,23 @@
 /* main.c — doomt entry point.
  *
- * Parses the doomt-level flags (these are ours, not the engine's), then
- * hands control and all remaining arguments to the doomgeneric engine,
- * whose D_DoomMain runs the game loop and calls back into this backend
- * through the DG_ contract (backend.c).
+ * Parses the doomt-level flags (these are ours, not the engine's),
+ * shows the controls screen at first launch, then hands control and
+ * all remaining arguments to the doomgeneric engine, whose D_DoomMain
+ * sets the game up and calls back into this backend through the DG_
+ * contract (backend.c). When D_DoomMain returns, this loop keeps it
+ * running at vanilla's 35 fps until the player quits.
  */
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <unistd.h>
 
 #include "backend.h"
 #include "doomgeneric.h"
+#include "loop.h"
 #include "video.h"
 
 #ifndef DOOMT_VERSION
@@ -38,6 +44,7 @@ static void print_usage(FILE *out)
 	fprintf(out, "  --version       print the version and exit\n");
 	fprintf(out, "  --help          show this help and exit\n");
 	fprintf(out, "  --test-pattern  fill the terminal with a rendered test pattern and exit\n");
+	fprintf(out, "  --controls      show the controls screen and exit\n");
 	fprintf(out, "\n");
 	fprintf(out, "Engine flags:\n");
 	fprintf(out, "  Any other arguments are passed straight to the Doom engine.\n");
@@ -87,6 +94,132 @@ static int run_test_pattern(void)
 	return 0;
 }
 
+/* --- The controls screen ------------------------------------------------------
+ *
+ * Shown at first launch (story 23): plain terminal text in cooked mode,
+ * before the engine starts, waiting on Enter. "First launch" is a marker
+ * file in the game's data directory (the same directory the installer
+ * uses, spec: WAD handling); if the marker cannot be written the screen
+ * simply shows again next time rather than blocking play.
+ */
+
+static void doomt_data_dir(char *out, size_t cap)
+{
+	const char *xdg = getenv("XDG_DATA_HOME");
+	const char *home = getenv("HOME");
+
+	if (xdg && *xdg)
+		snprintf(out, cap, "%s/doomt", xdg);
+	else if (home && *home)
+		snprintf(out, cap, "%s/.local/share/doomt", home);
+	else
+		out[0] = '\0';
+}
+
+/* mkdir -p for the data directory (best effort). */
+static void mkdirs_for(const char *path)
+{
+	char buf[512];
+	size_t len = strlen(path);
+
+	if (len >= sizeof(buf))
+		return;
+	memcpy(buf, path, len + 1);
+	for (char *p = buf + 1; *p; p++) {
+		if (*p == '/') {
+			*p = '\0';
+			(void)mkdir(buf, 0755);
+			*p = '/';
+		}
+	}
+	(void)mkdir(buf, 0755);
+}
+
+static void print_controls(void)
+{
+	printf("doomt — the real Doom, in your terminal\n");
+	printf("\n");
+	printf("  Move forward / back     W / S          (or Up / Down arrows)\n");
+	printf("  Strafe left / right     A / D\n");
+	printf("  Turn                    Left / Right arrows\n");
+	printf("  Fire                    Space or Ctrl\n");
+	printf("  Use / open              E\n");
+	printf("  Run                     Shift\n");
+	printf("  Switch weapon           1 - 7\n");
+	printf("  Menu                    Esc\n");
+	printf("  Quit                    Esc, then Quit, then y   (or Ctrl-C)\n");
+	printf("\n");
+	printf("Press Enter to play...\n");
+	fflush(stdout);
+}
+
+static void wait_for_enter(void)
+{
+	int c;
+
+	/* Cooked mode: a line ends with Enter. EOF also proceeds. */
+	while ((c = getchar()) != '\n')
+		if (c == EOF)
+			return;
+}
+
+static void show_controls_screen(void)
+{
+	print_controls();
+	wait_for_enter();
+}
+
+static void maybe_show_first_launch_controls(void)
+{
+	char dir[512];
+	char path[512];
+	struct stat st;
+
+	if (!isatty(STDIN_FILENO) || !isatty(STDOUT_FILENO))
+		return;
+
+	doomt_data_dir(dir, sizeof(dir));
+	if (!dir[0])
+		return;
+	snprintf(path, sizeof(path), "%s/controls-shown", dir);
+	if (stat(path, &st) == 0)
+		return; /* already seen it */
+
+	show_controls_screen();
+
+	mkdirs_for(dir);
+	FILE *f = fopen(path, "w");
+
+	if (f)
+		fclose(f);
+}
+
+/* --- The main loop ------------------------------------------------------------ */
+
+static void loop_frame(void *ud)
+{
+	(void)ud;
+	doomgeneric_Tick();
+}
+
+static int loop_quit(void *ud)
+{
+	(void)ud;
+	return backend_should_quit();
+}
+
+static uint32_t loop_now(void *ud)
+{
+	(void)ud;
+	return DG_GetTicksMs();
+}
+
+static void loop_sleep(void *ud, uint32_t ms)
+{
+	(void)ud;
+	DG_SleepMs(ms);
+}
+
 int main(int argc, char **argv)
 {
 	for (int i = 1; i < argc; i++) {
@@ -101,8 +234,20 @@ int main(int argc, char **argv)
 		if (strcmp(argv[i], "--test-pattern") == 0) {
 			return run_test_pattern();
 		}
+		if (strcmp(argv[i], "--controls") == 0) {
+			print_controls();
+			return 0;
+		}
 	}
 
+	maybe_show_first_launch_controls();
+
 	doomgeneric_Create(argc, argv);
+
+	const struct loop_config cfg = {
+		NULL, loop_frame, loop_quit, loop_now, loop_sleep
+	};
+	loop_run(&cfg);
+
 	return 0;
 }

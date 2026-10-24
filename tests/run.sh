@@ -27,6 +27,9 @@ check() { # check <name> <condition...>
 check_match() { # check_match <name> <pattern> <output>
   if printf '%s\n' "$3" | grep -Eqi -- "$2"; then ok "$1"; else bad "$1"; fi
 }
+check_not_match() { # check_not_match <name> <pattern> <output>
+  if printf '%s\n' "$3" | grep -Eqi -- "$2"; then bad "$1"; else ok "$1"; fi
+}
 
 # --- Build + binary CLI ------------------------------------------------------
 
@@ -46,6 +49,26 @@ help_out=$(./doomt --help 2>&1); help_rc=$?
 check "--help exits 0" test "$help_rc" -eq 0
 check_match "--help mentions --version" '--version' "$help_out"
 check_match "--help mentions --help" '--help' "$help_out"
+check_match "--help mentions --test-pattern" '--test-pattern' "$help_out"
+
+# --- --test-pattern: the renderer demo, sized to the terminal -----------------
+# COLUMNS/LINES stand in for a real terminal size (main.c probes the pty
+# first, these env vars are the documented fallback).
+
+tp_out=$(COLUMNS=100 LINES=10 TERM=xterm-256color COLORTERM=truecolor \
+  LANG=C.UTF-8 ./doomt --test-pattern 2>&1); tp_rc=$?
+check "--test-pattern exits 0" test "$tp_rc" -eq 0
+check_match "--test-pattern emits the half-block glyph" '▀' "$tp_out"
+check_match "--test-pattern emits truecolor foreground" '38;2;255;0;0' "$tp_out"
+check_match "--test-pattern emits truecolor background" '48;2;0;0;255' "$tp_out"
+check_match "--test-pattern positions rows from the terminal size" '\[10;1H' "$tp_out"
+
+tp_ascii=$(TERM=vt100 LC_ALL=C ./doomt --test-pattern 2>&1); tp_ascii_rc=$?
+check "--test-pattern on a dumb terminal exits 0" test "$tp_ascii_rc" -eq 0
+check_not_match "ascii fallback emits no truecolor sequences" '38;2;' "$tp_ascii"
+check_not_match "ascii fallback emits no unicode half-blocks" '▀' "$tp_ascii"
+check_match "ascii fallback emits the glyph ramp" '[.:=*#@]' "$tp_ascii"
+check_match "ascii fallback positions rows" '\[1;1H' "$tp_ascii"
 
 # --- Fail-fast paths ---------------------------------------------------------
 
@@ -72,6 +95,15 @@ bad_net_rc=$?
 rm -rf "$scratchdir" "$scratchdir".tar.gz
 check "engine download failure exits nonzero" test "$bad_net_rc" -ne 0
 check_match "failed-fetch message names the problem" 'download|network' "$bad_net"
+
+# --- Seam 1: video module contract tests -------------------------------------
+
+check "video contract tests compile" make -s build/videotest
+video_out=$(./build/videotest 2>&1); video_rc=$?
+check "video contract tests pass" test "$video_rc" -eq 0
+if [ "$video_rc" -ne 0 ]; then
+  printf '%s\n' "$video_out" | grep '^not ok' >&2 || true
+fi
 
 # Rest of the suite assumes a built binary; leave it behind.
 

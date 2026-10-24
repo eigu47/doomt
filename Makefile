@@ -132,8 +132,13 @@ ENGINE_SOURCES := \
 
 ENGINE_OBJS := $(addprefix $(OBJDIR)/,$(ENGINE_SOURCES:.c=.o))
 
-BACKEND_SRCS := backend/main.c backend/backend.c
+BACKEND_SRCS := backend/main.c backend/backend.c backend/video.c
 BACKEND_OBJS := $(addprefix $(OBJDIR)/,$(notdir $(BACKEND_SRCS:.c=.o)))
+
+# Seam 1 contract tests: the pure video module exercised by tests/videotest.c
+# (framebuffer in → byte stream out). No terminal needed at run time; the
+# engine headers are only needed for the pixel type.
+VIDEOTEST := $(BUILD)/videotest
 
 .PHONY: all
 # Two-phase: the engine must be fetched before the engine-object pattern
@@ -146,7 +151,12 @@ all:
 .PHONY: test
 test:
 	@$(MAKE) --no-print-directory all
+	@$(MAKE) --no-print-directory $(VIDEOTEST)
 	sh tests/run.sh
+
+$(VIDEOTEST): tests/videotest.c backend/video.c backend/video.h | $(BUILD)
+	@echo '[Compiling $@]'
+	@$(CC) $(CPPFLAGS) $(CFLAGS) -Ibackend tests/videotest.c backend/video.c -o $@
 
 $(PROJECT): $(ENGINE_STAMP) $(BACKEND_OBJS) $(ENGINE_OBJS) | preflight
 	@echo '[Linking $@]'
@@ -199,6 +209,9 @@ $(OBJDIR)/%.o: $(ENGINE_DIR)/doomgeneric/%.c | $(OBJDIR) $(ENGINE_STAMP)
 
 $(OBJDIR):
 	mkdir -p $(OBJDIR)
+
+$(BUILD):
+	mkdir -p $(BUILD)
 
 .PHONY: clean
 clean:

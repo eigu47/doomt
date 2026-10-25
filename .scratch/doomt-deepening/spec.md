@@ -1,6 +1,6 @@
 # Spec: architecture deepening — one decision, closed headers
 
-Status: ready-for-agent
+Status: resolved
 
 ## Problem Statement
 

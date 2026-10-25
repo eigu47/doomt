@@ -171,9 +171,9 @@ ENGINE_SOURCES := \
 ENGINE_OBJS := $(addprefix $(OBJDIR)/,$(ENGINE_SOURCES:.c=.o))
 
 BACKEND_SRCS := backend/main.c backend/backend.c backend/video.c \
-	backend/input.c backend/term.c backend/loop.c backend/wad.c \
-	backend/sfxpcm.c backend/mus.c backend/oplmus.c backend/mix.c \
-	backend/audio.c backend/dgsound.c
+	backend/input.c backend/term.c backend/quit.c backend/loop.c \
+	backend/wad.c backend/sfxpcm.c backend/mus.c backend/oplmus.c \
+	backend/mix.c backend/audio.c backend/dgsound.c
 BACKEND_OBJS := $(addprefix $(OBJDIR)/,$(notdir $(BACKEND_SRCS:.c=.o)))
 
 # Seam 1 contract tests (Testing Decisions): the pure video module via
@@ -204,7 +204,8 @@ test:
 		$(WADTEST) $(AUDIOTEST)
 	sh tests/run.sh
 
-$(VIDEOTEST): tests/videotest.c backend/video.c backend/video.h | $(BUILD)
+$(VIDEOTEST): tests/videotest.c backend/video.c backend/video.h \
+	backend/video_probe.h | $(BUILD)
 	@echo '[Compiling $@]'
 	@$(CC) $(CPPFLAGS) $(CFLAGS) -Ibackend tests/videotest.c backend/video.c -o $@
 

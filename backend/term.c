@@ -17,6 +17,9 @@
 
 #include "term.h"
 
+#include "quit.h"
+#include "video_probe.h" /* the reply parser (pure half of the probe) */
+
 #include <errno.h>
 #include <poll.h>
 #include <signal.h>
@@ -27,27 +30,13 @@
 #include <termios.h>
 #include <unistd.h>
 
-#include "video.h" /* the reply parser (pure half of the probe) */
-
 static struct termios saved_tio;
 static int raw_active;
-
-static volatile sig_atomic_t exit_flag;
-
-void term_request_exit(void)
-{
-	exit_flag = 1;
-}
-
-int term_exit_requested(void)
-{
-	return exit_flag != 0;
-}
 
 static void term_signal(int sig)
 {
 	(void)sig;
-	exit_flag = 1;
+	quit_request(QUIT_SIGNAL);
 }
 
 /* write(2) a string literal to stdout, ignoring partial-write retries

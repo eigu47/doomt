@@ -1,6 +1,11 @@
-/* video.c — the pure video half of the Terminal backend. See video.h. */
+/* video.c — the pure video half of the Terminal backend, plus the one
+ * Mode decision (deepening spec, Ticket 1). See video.h for the
+ * contract, video_probe.h for the probe's private half.
+ */
 
 #include "video.h"
+
+#include "video_probe.h"
 
 #include <stdarg.h>
 #include <stdio.h>
@@ -23,8 +28,19 @@ static int contains_ci(const char *haystack, const char *needle)
 	return 0;
 }
 
-enum video_mode video_detect_mode(const char *term, const char *colorterm,
-	const char *locale)
+/* A locale's Unicode-ness (1/0): the half-block glyph needs UTF-8. */
+static int video_locale_unicode(const char *locale)
+{
+	return contains_ci(locale, "utf-8") || contains_ci(locale, "utf8");
+}
+
+/* The env floor of the decision (GLOSSARY: "Mode decision"): which
+ * rendering mode the terminal gets, decided purely from its
+ * environment — TERM, COLORTERM, and the character-encoding locale the
+ * caller picked (LC_ALL, else LC_CTYPE, else LANG).
+ */
+static enum video_mode video_detect_mode(const char *term,
+	const char *colorterm, const char *locale)
 {
 	int truecolor = contains_ci(colorterm, "truecolor")
 		|| contains_ci(colorterm, "24bit")
@@ -42,11 +58,6 @@ enum video_mode video_detect_mode(const char *term, const char *colorterm,
 	if (unicode && contains_ci(term, "256color"))
 		return VIDEO_MODE_256;
 	return VIDEO_MODE_ASCII;
-}
-
-int video_locale_unicode(const char *locale)
-{
-	return contains_ci(locale, "utf-8") || contains_ci(locale, "utf8");
 }
 
 /* --- Probe replies (tickets 07/08) --------------------------------------------
@@ -235,7 +246,10 @@ void video_parse_truecolor_reply(const unsigned char *buf, size_t n,
 	}
 }
 
-enum video_mode video_mode_upgrade(enum video_mode mode,
+/* Probes lift a mode up the ladder, and only on a yes to the dimension
+ * they claim.
+ */
+static enum video_mode video_mode_upgrade(enum video_mode mode,
 	const struct video_probe *probe, int unicode_probe)
 {
 	if (mode == VIDEO_MODE_ASCII || mode == VIDEO_MODE_256) {
@@ -248,6 +262,54 @@ enum video_mode video_mode_upgrade(enum video_mode mode,
 			return VIDEO_MODE_256;
 	}
 	return mode; /* probes only ever upgrade */
+}
+
+/* The one Mode decision (GLOSSARY: "Mode decision"): env floor, one
+ * probe round — and the DOOMT_TRUECOLOR/DOOMT_ASCII override applied
+ * once, first, where a forced answer short-circuits the whole ladder.
+ */
+enum video_mode video_decide(const struct video_env *env, int real_terminal,
+	video_probe_fn probe)
+{
+	struct video_probe answers = VIDEO_PROBE_INIT;
+	enum video_mode mode;
+	int unicode;
+
+	/* DOOMT_TRUECOLOR / DOOMT_ASCII force the mode regardless. The
+	 * detection only trusts what the environment *says*; inside
+	 * tmux (which drops COLORTERM in panes) a truecolor-capable
+	 * setup looks like a plain one, so a manual override is the
+	 * honest fix — the terminal either paints it or shows garbage.
+	 * "0" is the documented spelling for "not set".
+	 *
+	 * A forced answer short-circuits BEFORE the probe round:
+	 * probes only ever upgrade, so they could never improve a
+	 * forced mode, and sending query bytes (and waiting out the
+	 * probe window) for an answer that would be discarded buys
+	 * nothing. Today's double application suppressed the probe
+	 * under DOOMT_TRUECOLOR but not under DOOMT_ASCII; forcing the
+	 * answer here once restores the suppression for both.
+	 */
+	if (env->force_truecolor && *env->force_truecolor &&
+		strcmp(env->force_truecolor, "0") != 0)
+		return VIDEO_MODE_HALFBLOCK;
+	if (env->force_ascii && *env->force_ascii &&
+		strcmp(env->force_ascii, "0") != 0)
+		return VIDEO_MODE_ASCII;
+
+	/* Env floor, then — with a terminal to ask, an adapter plugged
+	 * in, and the floor below half-blocks — one probe round. When
+	 * the env already chose half-blocks, no query bytes go on the
+	 * wire (behavior freeze) and no probe could upgrade anyway.
+	 */
+	mode = video_detect_mode(env->term, env->colorterm, env->locale);
+	unicode = video_locale_unicode(env->locale);
+	if (real_terminal && probe &&
+		(mode == VIDEO_MODE_ASCII || mode == VIDEO_MODE_256)) {
+		probe(&answers, &unicode);
+		mode = video_mode_upgrade(mode, &answers, unicode);
+	}
+	return mode;
 }
 
 /* --- The 256-color palette (ticket 08) ----------------------------------------

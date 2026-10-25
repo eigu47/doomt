@@ -9,12 +9,16 @@
  *                 renderer (video.c) and writes the escape-sequence
  *                 bytes to stdout, re-fitting to the terminal's
  *                 current size every frame.
+ *   DG_Init       enters the terminal's game mode (term.c), makes the
+ *                 one Mode decision (video.c, after raw mode is on),
+ *                 then opens the video half.
  *   DG_GetKey     drains the terminal's raw key bytes through the pure
  *                 parser (input.c) and hands the engine one event per
  *                 call; it runs on the engine's tic clock.
- *   DG_Init       opens the video half and enters the terminal's game
- *                 mode (term.c): raw keyboard, hidden cursor,
- *                 alternate screen, kitty keyboard protocol.
+ *
+ * Exit requests (deepening spec, Ticket 1) all land in quit.c: the
+ * signal handler (term.c), the Ctrl-C stream path below, and the
+ * engine's at-exit hook.
  *
  * Timers are real (DG_SleepMs/DG_GetTicksMs); the main loop that
  * paces frames around them lives in main.c via loop.c (topic 03).
@@ -43,7 +47,9 @@
 #include "i_system.h" /* I_AtExit: detect the engine's quit */
 
 #include "input.h"
+#include "quit.h"
 #include "term.h"
+#include "video_probe.h"
 
 /* The terminal's current size, probed from stdout's pty (TIOCGWINSZ).
  * When there is no pty, COLUMNS/LINES are the documented fallback, then
@@ -98,31 +104,14 @@ static const char *locale_from_env(void)
 	return getenv("LANG");
 }
 
-/* DOOMT_TRUECOLOR=1 / DOOMT_ASCII=1 force the render mode. The
- * detection above only trusts what the environment *says*; inside
- * tmux (which drops COLORTERM in panes) a truecolor-capable setup
- * looks like a plain one, so a manual override is the honest fix —
- * the terminal either paints it or shows garbage.
- */
-static enum video_mode video_env_override(enum video_mode detected)
-{
-	const char *s = getenv("DOOMT_TRUECOLOR");
-
-	if (s && *s && strcmp(s, "0") != 0)
-		return VIDEO_MODE_HALFBLOCK;
-	s = getenv("DOOMT_ASCII");
-	if (s && *s && strcmp(s, "0") != 0)
-		return VIDEO_MODE_ASCII;
-	return detected;
-}
-
-/* --- Asking the terminal itself (ticket 07) ------------------------------------
+/* --- Asking the terminal itself (tickets 07/08) --------------------------------
  *
  * The environment can be silent about truecolor even when the
  * terminal can draw it: tmux drops COLORTERM in panes, ssh does not
  * forward it by default, and plenty of terminals never set it. So
- * after the env-string detection, when the mode is still ASCII, doomt
- * asks the terminal directly and lets a positive answer upgrade:
+ * after the env-string detection, when the floor is below half-blocks
+ * and a real terminal is attached, video_decide calls the one probe
+ * adapter plugged in here and lets a positive answer upgrade:
  *
  *   - Direct terminals get an XTGETTCAP query (term.c sends it, waits
  *     up to a half-second, video.c parses the reply). xterm, foot,
@@ -133,34 +122,50 @@ static enum video_mode video_env_override(enum video_mode detected)
  *     terminal itself at attach time and reports the result as
  *     client_termfeatures — one `tmux display -p` call reads it.
  *
- * Probes only upgrade, never downgrade; the env override above runs
- * last and can still force either mode.
+ * Both adapters plug into the same seam (deepening spec, Ticket 1):
+ * fill the probe answers, raise the unicode signal when the terminal
+ * carries one, self-guard when there is nothing to ask. Probes only
+ * upgrade, never downgrade; the DOOMT_TRUECOLOR/DOOMT_ASCII override
+ * short-circuits ahead of any probe round, inside video_decide.
  */
 
-/* tmux's own verdict on the outer terminal (tmux >= 3.2 probes the
- * outer terminal at attach and reports the result as features).
- * *out gets 1/0 per dimension: RGB in the features list claims
- * truecolor, "256" claims the 256-color tier, and the client's UTF-8
- * flag (client_utf8) raises *unicode — which is what the pane's
- * half-block glyph needs when the locale string inside the pane is
- * empty. Returns 0 when tmux said anything, -1 when it cannot tell
- * (no TMUX, no tmux binary, pre-3.2 tmux).
+/* The direct adapter: the XTGETTCAP poll. term_query_truecolor
+ * self-guards (it needs raw mode, so a no-tty or cooked-mode call
+ * stays silent) and leaves the answers unknown when nothing replies.
+ * It raises no unicode signal — the locale string already said it.
  */
-static int tmux_probe_truecolor(struct video_probe *out, int *unicode)
+static void backend_probe_direct(struct video_probe *out, int *unicode)
+{
+	(void)unicode;
+	(void)term_query_truecolor(TERM_QUERY_TIMEOUT_MS, out);
+}
+
+/* The tmux adapter: tmux's own verdict on the outer terminal (tmux >=
+ * 3.2 probes it at attach and reports the result as features). *out
+ * gets 1/0 per dimension: RGB in the features list claims truecolor,
+ * "256" claims the 256-color tier, and the client's UTF-8 flag
+ * (client_utf8) raises *unicode — which is what the pane's half-block
+ * glyph needs when the locale string inside the pane is empty.
+ * Self-guard: with no tty attached there is nothing to ask, so the
+ * answers stay unknown.
+ */
+static void backend_probe_tmux(struct video_probe *out, int *unicode)
 {
 	const char *cmd =
 		"tmux display -p '#{client_termfeatures} #{client_utf8}'"
 		" 2>/dev/null";
 	char buf[1024];
 	FILE *f;
-	int said_anything = 0;
 
 	out->truecolor = VIDEO_PROBE_UNKNOWN;
 	out->colors256 = VIDEO_PROBE_UNKNOWN;
 
+	if (!isatty(STDIN_FILENO) || !isatty(STDOUT_FILENO))
+		return; /* no terminal: stay silent */
+
 	f = popen(cmd, "r");
 	if (!f)
-		return -1;
+		return;
 	if (fgets(buf, sizeof(buf), f) != NULL) {
 		/* Format: comma-separated features, then the client's
 		 * UTF-8 flag as the final field: "256,RGB,title 1".
@@ -169,56 +174,42 @@ static int tmux_probe_truecolor(struct video_probe *out, int *unicode)
 
 		for (tok = strtok_r(buf, ", \t\r\n", &end); tok;
 			tok = strtok_r(NULL, ", \t\r\n", &end)) {
-			if (strcmp(tok, "RGB") == 0) {
+			if (strcmp(tok, "RGB") == 0)
 				out->truecolor = 1;
-				said_anything = 1;
-			} else if (strcmp(tok, "256") == 0) {
+			else if (strcmp(tok, "256") == 0)
 				out->colors256 = 1;
-				said_anything = 1;
-			} else if (strcmp(tok, "1") == 0) {
+			else if (strcmp(tok, "1") == 0)
 				*unicode = 1;
-			}
 		}
 	}
 	(void)pclose(f);
-	return said_anything ? 0 : -1;
 }
 
-/* The layered decision for an opened video output: env detection (or
- * an env override) stands unless a probe upgrades it. Runs once, at
- * DG_Init — raw mode is on and stdin is ours; never per resize.
+/* The Mode decision, this backend's way (GLOSSARY: "Mode decision"):
+ * the env strings, the real-terminal check, the adapter $TMUX picks,
+ * video_decide once. Called after raw mode is on (the direct probe
+ * needs it) and only once per run — a resize never re-decides.
  */
-static void backend_refine_video_mode(struct video_output *vo)
+enum video_mode backend_decide_mode(void)
 {
-	const char *locale;
-	const char *tmux;
-	struct video_probe probe;
-	int unicode;
+	const struct video_env env = {
+		.term = getenv("TERM"),
+		.colorterm = getenv("COLORTERM"),
+		.locale = locale_from_env(),
+		.force_truecolor = getenv("DOOMT_TRUECOLOR"),
+		.force_ascii = getenv("DOOMT_ASCII"),
+	};
+	const char *tmux = getenv("TMUX");
 
-	if (vo->mode != VIDEO_MODE_ASCII && vo->mode != VIDEO_MODE_256)
-		return; /* the environment already chose half-blocks */
-	if (!isatty(STDIN_FILENO) || !isatty(STDOUT_FILENO))
-		return; /* no terminal to ask */
-
-	locale = locale_from_env();
-	unicode = video_locale_unicode(locale);
-	tmux = getenv("TMUX");
-	if (tmux && *tmux) {
-		/* tmux answers for the outer terminal. */
-		tmux_probe_truecolor(&probe, &unicode);
-	} else {
-		(void)term_query_truecolor(TERM_QUERY_TIMEOUT_MS, &probe);
-	}
-
-	vo->mode = video_env_override(video_mode_upgrade(vo->mode,
-		&probe, unicode));
+	return video_decide(&env,
+		isatty(STDIN_FILENO) && isatty(STDOUT_FILENO),
+		(tmux && *tmux) ? backend_probe_tmux : backend_probe_direct);
 }
 
-int backend_video_open(struct video_output *vo)
+int backend_video_open(struct video_output *vo, enum video_mode mode)
 {
 	vo->grid = terminal_grid();
-	vo->mode = video_env_override(video_detect_mode(getenv("TERM"),
-		getenv("COLORTERM"), locale_from_env()));
+	vo->mode = mode;
 	vo->cap = video_render_capacity(&vo->grid);
 	vo->buf = malloc(vo->cap);
 	return vo->buf ? 0 : -1;
@@ -234,9 +225,9 @@ int backend_video_refresh(struct video_output *vo)
 		return 0;
 
 	vo->grid = now;
-	/* The mode is decided once (open + probe, ticket 07); a resize
-	 * re-fits the grid but cannot change what the terminal can
-	 * draw, so the mode is left alone here.
+	/* The mode was decided once (GLOSSARY: "Mode decision"); a
+	 * resize re-fits the grid but cannot change what the terminal
+	 * can draw, so the mode is left alone here.
 	 */
 	cap = video_render_capacity(&now);
 	if (cap > vo->cap) {
@@ -268,38 +259,33 @@ static int keys_open;
 
 /* Set from the engine's own exit list: menu quit runs I_Quit, which
  * calls every I_AtExit function and returns — the process only ends
- * when we see the flag and stop the loop.
+ * when the loop sees the one quit flag and stops.
  */
-static int engine_quit;
-
 static void backend_engine_quit(void)
 {
-	engine_quit = 1;
+	quit_request(QUIT_ENGINE);
 }
 
 void DG_Init(void)
 {
-	if (backend_video_open(&screen) != 0) {
-		fprintf(stderr, "doomt: could not allocate the frame buffer\n");
-		exit(1);
-	}
+	enum video_mode mode;
+
 	if (term_enter() != 0) {
 		fprintf(stderr, "doomt: could not switch the terminal into raw mode\n");
 		exit(1);
 	}
-	/* Raw mode is on, so the terminal can be asked for itself now
-	 * (ticket 07): one XTGETTCAP round or one tmux query, once.
+	/* Raw mode is on, so the decision can ask the terminal for
+	 * itself (GLOSSARY: "Mode decision"): one probe round or one
+	 * tmux query, once, then the video output opens with it.
 	 */
-	backend_refine_video_mode(&screen);
+	mode = backend_decide_mode();
+	if (backend_video_open(&screen, mode) != 0) {
+		fprintf(stderr, "doomt: could not allocate the frame buffer\n");
+		exit(1);
+	}
 	input_init(&keys);
 	keys_open = 1;
 	I_AtExit(backend_engine_quit, true);
-}
-
-int backend_should_quit(void)
-{
-	return engine_quit || term_exit_requested() ||
-		(keys_open && input_exit_requested(&keys));
 }
 
 void DG_DrawFrame(void)
@@ -345,13 +331,20 @@ int DG_GetKey(int *pressed, unsigned char *key)
 
 	/* Deliver one event; the engine loops back for the rest (this
 	 * runs per tic, and I_GetEvent drains until DG_GetKey says no).
+	 *
+	 * The Ctrl-C check comes first (deepening spec, Ticket 1): a
+	 * lone Ctrl-C sets the parser's exit flag with no event
+	 * queued, so waiting for a successful poll would miss it.
+	 * Checking here — every engine tic, like the old loop-side
+	 * poll — catches it on the same pass, and once it is set the
+	 * events are swallowed: nothing more is delivered.
 	 */
-	if (!input_poll(&keys, DG_GetTicksMs(), &ev))
-		return 0;
 	if (input_exit_requested(&keys)) {
-		term_request_exit();
+		quit_request(QUIT_CTRL_C);
 		return 0;
 	}
+	if (!input_poll(&keys, DG_GetTicksMs(), &ev))
+		return 0;
 	*pressed = ev.pressed;
 	*key = ev.key;
 	return 1;

@@ -20,8 +20,3 @@ int quit_pending(void)
 {
 	return quit_cause_cell != QUIT_NONE;
 }
-
-enum quit_cause quit_cause(void)
-{
-	return (enum quit_cause)quit_cause_cell;
-}

@@ -264,9 +264,18 @@ static enum video_mode video_mode_upgrade(enum video_mode mode,
 	return mode; /* probes only ever upgrade */
 }
 
-/* The one Mode decision (GLOSSARY: "Mode decision"): env floor, one
- * probe round — and the DOOMT_TRUECOLOR/DOOMT_ASCII override applied
- * once, first, where a forced answer short-circuits the whole ladder.
+/* A forcing override is set: nonempty and not the documented off
+ * spelling "0".
+ */
+static int forced(const char *s)
+{
+	return s && *s && strcmp(s, "0") != 0;
+}
+
+/* The one Mode decision (GLOSSARY: "Mode decision"): the
+ * DOOMT_TRUECOLOR/DOOMT_ASCII override applied once, first — where a
+ * forced answer short-circuits the whole ladder — then env floor and
+ * one probe round.
  */
 enum video_mode video_decide(const struct video_env *env, int real_terminal,
 	video_probe_fn probe)
@@ -290,11 +299,9 @@ enum video_mode video_decide(const struct video_env *env, int real_terminal,
 	 * under DOOMT_TRUECOLOR but not under DOOMT_ASCII; forcing the
 	 * answer here once restores the suppression for both.
 	 */
-	if (env->force_truecolor && *env->force_truecolor &&
-		strcmp(env->force_truecolor, "0") != 0)
+	if (forced(env->force_truecolor))
 		return VIDEO_MODE_HALFBLOCK;
-	if (env->force_ascii && *env->force_ascii &&
-		strcmp(env->force_ascii, "0") != 0)
+	if (forced(env->force_ascii))
 		return VIDEO_MODE_ASCII;
 
 	/* Env floor, then — with a terminal to ask, an adapter plugged

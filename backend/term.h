@@ -51,6 +51,12 @@ void term_leave(void);
  */
 ssize_t term_read_input(unsigned char *buf, size_t cap);
 
+/* Nonzero while the terminal is in game mode (raw mode on): the
+ * condition the probe adapters and readers of stdin check before
+ * touching the tty.
+ */
+int term_raw_active(void);
+
 /* Ask the terminal what it can draw (tickets 07/08): send an
  * XTGETTCAP query for the RGB, Tc and Co terminfo caps and wait up to
  * timeout_ms for the reply, reading only during that window so nothing

@@ -147,8 +147,10 @@ static void backend_probe_direct(struct video_probe *out, int *unicode)
  * "256" claims the 256-color tier, and the client's UTF-8 flag
  * (client_utf8) raises *unicode — which is what the pane's half-block
  * glyph needs when the locale string inside the pane is empty.
- * Self-guard: with no tty attached there is nothing to ask, so the
- * answers stay unknown.
+ * Self-guard, both halves of the spec's rule: with no tty attached
+ * there is nothing to ask, and without raw mode the tty is not in
+ * game mode to ask about anything — either way the answers stay
+ * unknown and nothing runs.
  */
 static void backend_probe_tmux(struct video_probe *out, int *unicode)
 {
@@ -161,8 +163,9 @@ static void backend_probe_tmux(struct video_probe *out, int *unicode)
 	out->truecolor = VIDEO_PROBE_UNKNOWN;
 	out->colors256 = VIDEO_PROBE_UNKNOWN;
 
-	if (!isatty(STDIN_FILENO) || !isatty(STDOUT_FILENO))
-		return; /* no terminal: stay silent */
+	if (!term_raw_active() || !isatty(STDIN_FILENO) ||
+		!isatty(STDOUT_FILENO))
+		return; /* no tty in game mode: stay silent */
 
 	f = popen(cmd, "r");
 	if (!f)

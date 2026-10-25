@@ -57,6 +57,11 @@ ssize_t term_read_input(unsigned char *buf, size_t cap)
 	return read(STDIN_FILENO, buf, cap);
 }
 
+int term_raw_active(void)
+{
+	return raw_active;
+}
+
 int term_enter(void)
 {
 	struct termios tio;

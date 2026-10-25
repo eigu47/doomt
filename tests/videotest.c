@@ -35,12 +35,14 @@ static void check(int cond, const char *name)
 
 /* --- The Mode decision (deepening spec, Ticket 1) ------------------------------
  *
- * video_decide is the one call that picks the render mode: env strings
- * set the floor, the Capability probe — passed in as a function
- * pointer, so tests supply a fake adapter — may upgrade ASCII → 256 →
- * half-blocks, and the DOOMT_TRUECOLOR/DOOMT_ASCII overrides apply
- * last. Every case below drives the whole ladder through that one
- * call; there is no real terminal, no real probe.
+ * video_decide is the one call that picks the render mode: the
+ * DOOMT_TRUECOLOR/DOOMT_ASCII override is decisive — a forced answer
+ * short-circuits the probe round, since probes only ever upgrade —
+ * and otherwise env strings set the floor and the Capability probe
+ * (passed in as a function pointer, so tests supply a fake adapter)
+ * may upgrade ASCII → 256 → half-blocks. Every case below drives the
+ * whole ladder through that one call; there is no real terminal, no
+ * real probe.
  */
 
 /* The fake probe adapter: canned answers in file-scope statics, plus
@@ -195,14 +197,14 @@ static void test_probe_guards(void)
 		"the probe is never called when the floor is half-blocks");
 }
 
-/* The DOOMT_TRUECOLOR/DOOMT_ASCII overrides apply before the probe
- * round: a forced answer is final (probes only upgrade, so they could
- * never improve it), and the forcing override short-circuits ahead of
- * the probe — no query bytes and no probe wait on a tty whose answer
- * would be discarded. A value of "0" (or empty/NULL) means "not set" —
- * the documented spelling for unsetting.
+/* The DOOMT_TRUECOLOR/DOOMT_ASCII overrides are decisive, applied
+ * before the probe round: a forced answer is final (probes only
+ * upgrade, so they could never improve it), and the forcing override
+ * short-circuits ahead of the probe — no query bytes and no probe wait
+ * on a tty whose answer would be discarded. A value of "0" (or
+ * empty/NULL) means "not set" — the documented spelling for unsetting.
  */
-static void test_override_last(void)
+static void test_override_decisive(void)
 {
 	/* The probe answers no; the override forces anyway. */
 	fake_probe_state.answers = (struct video_probe){ 0, 0 };
@@ -567,7 +569,7 @@ int main(void)
 	test_env_floor();
 	test_probe_upgrade();
 	test_probe_guards();
-	test_override_last();
+	test_override_decisive();
 	test_probe_reply_parsing();
 	test_256_index();
 	test_halfblock_exact_bytes();

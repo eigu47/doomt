@@ -8,7 +8,9 @@
  *
  * The first cause wins and the request cannot be taken back; writers
  * may run inside a signal handler (quit_request touches one
- * sig_atomic_t and nothing else).
+ * sig_atomic_t and nothing else). The enum is the flag's storage —
+ * which path asked first — but no accessor reports it: callers ask the
+ * one question, quit_pending().
  */
 
 #ifndef DOOMT_QUIT_H
@@ -31,8 +33,5 @@ void quit_request(enum quit_cause cause);
 
 /* Nonzero once any exit path has asked the game to stop. */
 int quit_pending(void);
-
-/* The cause that asked first (QUIT_NONE before any request). */
-enum quit_cause quit_cause(void);
 
 #endif /* DOOMT_QUIT_H */

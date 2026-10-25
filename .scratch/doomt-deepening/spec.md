@@ -79,10 +79,13 @@ Zero user-visible behavior change: the game renders, sounds, and quits identical
   check, and a probe function pointer; returns the final mode. One call, made once
   at startup, after raw mode is on (the probe needs raw mode, which is why the
   decision happens there).
-- Inside `video_decide`: env detection sets the floor, the probe adapter may upgrade
-  (ASCII → 256 → truecolor), the `DOOMT_TRUECOLOR`/`DOOMT_ASCII` overrides apply
-  last. Idempotent-in-practice double application of the override today becomes one
-  application by construction.
+- Inside `video_decide`: the `DOOMT_TRUECOLOR`/`DOOMT_ASCII` override is decisive
+  and applied once — a forced answer short-circuits the probe round (no query
+  bytes, no wait), since probes only upgrade and could never improve a forced
+  mode (settled during implementation: a forced answer short-circuits the probe
+  round — probes only upgrade — restoring master's no-query behavior under
+  `DOOMT_TRUECOLOR`; the double application becomes one application by
+  construction).
 - The probe seam is a **single function pointer** returning a probe result the video
   module parses. Two real adapters satisfy it: the direct-terminal XTGETTCAP poll
   and the tmux CLI query. A no-op adapter serves tests. The adapters self-guard

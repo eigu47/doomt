@@ -92,9 +92,12 @@ int video_256_index(pixel_t p);
 /* --- The Mode decision (GLOSSARY: "Mode decision") ----------------------------
  *
  * The one call that picks the render mode, made once at startup after
- * raw mode is on: env strings set the floor, a Capability probe may
- * upgrade (ASCII → 256 → truecolor), the DOOMT_TRUECOLOR/DOOMT_ASCII
- * override applies last. Every caller — game init and --test-pattern
+ * raw mode is on: the DOOMT_TRUECOLOR/DOOMT_ASCII override is
+ * decisive and applied once — a forced answer short-circuits the
+ * probe round (probes only upgrade, so they could never improve a
+ * forced mode) — and otherwise env strings set the floor with a
+ * Capability probe that may upgrade (ASCII → 256 → truecolor). Every
+ * caller — game init and --test-pattern
  * alike — goes through this one function; nothing re-decides on resize.
  */
 

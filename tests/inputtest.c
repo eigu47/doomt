@@ -29,22 +29,17 @@ static void check(int cond, const char *name)
 	}
 }
 
-static void feed(struct input_parser *p, const char *bytes, uint32_t now_ms)
+static void feed(input_parser *p, const char *bytes, uint32_t now_ms)
 {
 	input_feed(p, (const unsigned char *)bytes, strlen(bytes), now_ms);
 }
 
 /* Feed a byte stream at now_ms, then expect exactly one event. */
-static int feed_take(struct input_parser *p, const char *bytes,
+static int feed_take(input_parser *p, const char *bytes,
 	uint32_t now_ms, struct input_key_event *ev)
 {
 	feed(p, bytes, now_ms);
 	return input_poll(p, now_ms, ev);
-}
-
-static void parser_reset(struct input_parser *p)
-{
-	input_init(p);
 }
 
 /* --- The layout: physical keys to engine verbs --------------------------- */
@@ -76,234 +71,237 @@ static void test_layout(void)
 
 static void test_legacy_press_release(void)
 {
-	struct input_parser p;
+	input_parser *p = input_new();
 	struct input_key_event ev;
 
-	parser_reset(&p);
-	check(feed_take(&p, "w", 0, &ev) && ev.pressed == 1 &&
+	check(feed_take(p, "w", 0, &ev) && ev.pressed == 1 &&
 		ev.key == KEY_UPARROW,
 		"a 'w' byte presses forward");
-	check(input_poll(&p, 57, &ev) == 0,
+	check(input_poll(p, 57, &ev) == 0,
 		"a held movement key stays held before its release is due");
-	check(input_poll(&p, 107, &ev) == 1 && ev.pressed == 0 &&
+	check(input_poll(p, 107, &ev) == 1 && ev.pressed == 0 &&
 		ev.key == KEY_UPARROW,
 		"a released key reports up within ~3 frames");
+	input_free(p);
 }
 
 static void test_legacy_repeat_extends_arrows(void)
 {
-	struct input_parser p;
+	input_parser *p = input_new();
 	struct input_key_event ev;
 
 	/* 'w' is arrow-mapped (the longer 80ms window): the same
 	 * press-per-byte rule, and the release waits for the repeats.
 	 */
-	parser_reset(&p);
-	feed(&p, "w", 0);
-	check(input_poll(&p, 0, &ev) == 1 && ev.pressed == 1 &&
+	feed(p, "w", 0);
+	check(input_poll(p, 0, &ev) == 1 && ev.pressed == 1 &&
 		ev.key == KEY_UPARROW, "arrow repeat test: the first press lands");
-	feed(&p, "w", 30); /* terminal auto-repeat, 30ms later */
-	check(input_poll(&p, 30, &ev) == 1 && ev.pressed == 1 &&
+	feed(p, "w", 30); /* terminal auto-repeat, 30ms later */
+	check(input_poll(p, 30, &ev) == 1 && ev.pressed == 1 &&
 		ev.key == KEY_UPARROW,
 		"an arrow-mapped auto-repeat presses again");
-	check(input_poll(&p, 57, &ev) == 0,
+	check(input_poll(p, 57, &ev) == 0,
 		"a held arrow-mapped key stays held between repeats");
-	check(input_poll(&p, 130, &ev) == 1 && ev.pressed == 0 &&
+	check(input_poll(p, 130, &ev) == 1 && ev.pressed == 0 &&
 		ev.key == KEY_UPARROW,
 		"the release lands after the arrow repeats stop");
+	input_free(p);
 }
 
 static void test_legacy_repeat_extends(void)
 {
-	struct input_parser p;
+	input_parser *p = input_new();
 	struct input_key_event ev;
 
 	/* The timed release is extended by every byte: after the last
 	 * repeat stops, the up lands one window later.
 	 */
-	parser_reset(&p);
-	feed(&p, "e", 0);
-	check(input_poll(&p, 0, &ev) == 1 && ev.key == KEY_USE,
+	feed(p, "e", 0);
+	check(input_poll(p, 0, &ev) == 1 && ev.key == KEY_USE,
 		"extend test: the first press lands");
-	feed(&p, "e", 30); /* inside the release window: auto-repeat */
-	check(input_poll(&p, 30, &ev) == 1 && ev.pressed == 1 &&
+	feed(p, "e", 30); /* inside the release window: auto-repeat */
+	check(input_poll(p, 30, &ev) == 1 && ev.pressed == 1 &&
 		ev.key == KEY_USE,
 		"the auto-repeat presses again");
-	check(input_poll(&p, 57, &ev) == 0,
+	check(input_poll(p, 57, &ev) == 0,
 		"the release waits past the plain window while repeats keep coming");
-	check(input_poll(&p, 107, &ev) == 1 && ev.pressed == 0 &&
+	check(input_poll(p, 107, &ev) == 1 && ev.pressed == 0 &&
 		ev.key == KEY_USE,
 		"the release lands after the repeats stop");
+	input_free(p);
 }
 
 static void test_legacy_retap_after_release(void)
 {
-	struct input_parser p;
+	input_parser *p = input_new();
 	struct input_key_event ev;
 
 	/* A byte after the timed release expired is a genuine new press
 	 * (the up already landed) — this is what re-steps menus on re-taps.
 	 */
-	parser_reset(&p);
-	feed(&p, "w", 0);
-	check(input_poll(&p, 0, &ev) == 1 && ev.pressed == 1,
+	feed(p, "w", 0);
+	check(input_poll(p, 0, &ev) == 1 && ev.pressed == 1,
 		"retap test: the first press lands");
-	check(input_poll(&p, 107, &ev) == 1 && ev.pressed == 0,
+	check(input_poll(p, 107, &ev) == 1 && ev.pressed == 0,
 		"retap test: the held key released after repeats stopped");
-	feed(&p, "w", 120);
-	check(input_poll(&p, 120, &ev) == 1 && ev.pressed == 1 &&
+	feed(p, "w", 120);
+	check(input_poll(p, 120, &ev) == 1 && ev.pressed == 1 &&
 		ev.key == KEY_UPARROW,
 		"a re-tap after the release is a fresh press (menus re-step)");
+	input_free(p);
 }
 
 static void test_legacy_escape(void)
 {
-	struct input_parser p;
+	input_parser *p = input_new();
 	struct input_key_event ev;
 
 	/* A lone Escape stands alone after the timeout. */
-	parser_reset(&p);
-	feed(&p, "\033", 0);
-	check(input_poll(&p, 28, &ev) == 0,
+	feed(p, "\033", 0);
+	check(input_poll(p, 28, &ev) == 0,
 		"a pending Escape waits (it may be a sequence)");
-	check(input_poll(&p, 200, &ev) == 1 && ev.pressed == 1 &&
+	check(input_poll(p, 200, &ev) == 1 && ev.pressed == 1 &&
 		ev.key == KEY_ESCAPE,
 		"a lone Escape opens the menu after the timeout");
-	check(input_poll(&p, 260, &ev) == 1 && ev.pressed == 0 &&
+	check(input_poll(p, 260, &ev) == 1 && ev.pressed == 0 &&
 		ev.key == KEY_ESCAPE,
 		"the timed Escape also releases");
 
 	/* An escape sequence is not a menu press. */
-	parser_reset(&p);
-	feed(&p, "\033[", 0);
-	feed(&p, "A", 5);
-	check(input_poll(&p, 200, &ev) == 1 && ev.pressed == 1 &&
+	input_free(p);
+	p = input_new();
+	feed(p, "\033[", 0);
+	feed(p, "A", 5);
+	check(input_poll(p, 200, &ev) == 1 && ev.pressed == 1 &&
 		ev.key == KEY_UPARROW,
 		"a split arrow sequence parses whole, no stray Escape");
 
 	/* Double-tap Escape: two distinct presses. The second byte
 	 * delivers the first, and the pended one presses at its timeout.
 	 */
-	parser_reset(&p);
-	feed(&p, "\033\033", 0);
-	check(input_poll(&p, 0, &ev) == 1 && ev.pressed == 1 &&
+	input_free(p);
+	p = input_new();
+	feed(p, "\033\033", 0);
+	check(input_poll(p, 0, &ev) == 1 && ev.pressed == 1 &&
 		ev.key == KEY_ESCAPE,
 		"a second Escape delivers the first as a press");
-	check(input_poll(&p, 200, &ev) == 1 && ev.pressed == 1 &&
+	check(input_poll(p, 200, &ev) == 1 && ev.pressed == 1 &&
 		ev.key == KEY_ESCAPE,
 		"the pended Escape presses at its timeout");
-	check(input_poll(&p, 260, &ev) == 1 && ev.pressed == 0 &&
+	check(input_poll(p, 260, &ev) == 1 && ev.pressed == 0 &&
 		ev.key == KEY_ESCAPE,
 		"and releases");
-	check(input_poll(&p, 400, &ev) == 0, "quiet after the double-tap");
+	check(input_poll(p, 400, &ev) == 0, "quiet after the double-tap");
+	input_free(p);
 }
 
 static void test_legacy_swallow_unknown(void)
 {
-	struct input_parser p;
+	input_parser *p = input_new();
 	struct input_key_event ev;
 
-	parser_reset(&p);
-	feed(&p, "\033[?25h", 0);  /* a mode echo, not a key */
-	feed(&p, "\033[<0;5;5M", 0); /* mouse (we never enable it) */
-	feed(&p, "\033[?1u", 0);   /* a protocol query response */
-	feed(&p, "w", 0);
-	check(input_poll(&p, 0, &ev) == 1 && ev.key == KEY_UPARROW &&
-		input_poll(&p, 0, &ev) == 0,
+	feed(p, "\033[?25h", 0);  /* a mode echo, not a key */
+	feed(p, "\033[<0;5;5M", 0); /* mouse (we never enable it) */
+	feed(p, "\033[?1u", 0);   /* a protocol query response */
+	feed(p, "w", 0);
+	check(input_poll(p, 0, &ev) == 1 && ev.key == KEY_UPARROW &&
+		input_poll(p, 0, &ev) == 0,
 		"terminal reports pass through without key events");
+	input_free(p);
 }
 
 /* --- Kitty keyboard protocol: real releases ------------------------------ */
 
 static void test_kitty_press_repeat_release(void)
 {
-	struct input_parser p;
+	input_parser *p = input_new();
 	struct input_key_event ev;
 
-	parser_reset(&p);
-	check(feed_take(&p, "\033[119u", 0, &ev) && ev.pressed == 1 &&
+	check(feed_take(p, "\033[119u", 0, &ev) && ev.pressed == 1 &&
 		ev.key == KEY_UPARROW,
 		"a kitty W press moves forward");
-	feed(&p, "\033[119;1:2u", 30); /* repeat */
-	check(input_poll(&p, 30, &ev) == 0,
+	feed(p, "\033[119;1:2u", 30); /* repeat */
+	check(input_poll(p, 30, &ev) == 0,
 		"a kitty repeat sends no event");
-	check(input_poll(&p, 5000, &ev) == 0,
+	check(input_poll(p, 5000, &ev) == 0,
 		"a kitty-held key never spuriously releases");
-	feed(&p, "\033[119;1:3u", 5001); /* release */
-	check(input_poll(&p, 5001, &ev) == 1 && ev.pressed == 0 &&
+	feed(p, "\033[119;1:3u", 5001); /* release */
+	check(input_poll(p, 5001, &ev) == 1 && ev.pressed == 0 &&
 		ev.key == KEY_UPARROW,
 		"a kitty release reports up");
+	input_free(p);
 }
 
 static void test_kitty_arrows_and_verbs(void)
 {
-	struct input_parser p;
+	input_parser *p = input_new();
 	struct input_key_event ev;
 
-	parser_reset(&p);
-	check(feed_take(&p, "\033[57350u", 0, &ev) && ev.key == KEY_LEFTARROW,
+	check(feed_take(p, "\033[57350u", 0, &ev) && ev.key == KEY_LEFTARROW,
 		"a kitty left-arrow turns left");
-	check(feed_take(&p, "\033[57351u", 0, &ev) && ev.key == KEY_RIGHTARROW,
+	check(feed_take(p, "\033[57351u", 0, &ev) && ev.key == KEY_RIGHTARROW,
 		"a kitty right-arrow turns right");
-	check(feed_take(&p, "\033[57352u", 0, &ev) && ev.key == KEY_UPARROW,
+	check(feed_take(p, "\033[57352u", 0, &ev) && ev.key == KEY_UPARROW,
 		"a kitty up-arrow moves forward");
-	check(feed_take(&p, "\033[57353u", 0, &ev) && ev.key == KEY_DOWNARROW,
+	check(feed_take(p, "\033[57353u", 0, &ev) && ev.key == KEY_DOWNARROW,
 		"a kitty down-arrow moves back");
-	check(feed_take(&p, "\033[101u", 0, &ev) && ev.key == KEY_USE,
+	check(feed_take(p, "\033[101u", 0, &ev) && ev.key == KEY_USE,
 		"a kitty E uses");
-	check(feed_take(&p, "\033[57441u", 0, &ev) && ev.key == KEY_RSHIFT,
+	check(feed_take(p, "\033[57441u", 0, &ev) && ev.key == KEY_RSHIFT,
 		"a kitty Shift runs");
-	check(feed_take(&p, "\033[57442u", 0, &ev) && ev.key == KEY_FIRE,
+	check(feed_take(p, "\033[57442u", 0, &ev) && ev.key == KEY_FIRE,
 		"a kitty Ctrl fires");
-	check(feed_take(&p, "\033[121u", 0, &ev) && ev.key == 'y',
+	check(feed_take(p, "\033[121u", 0, &ev) && ev.key == 'y',
 		"a kitty y confirms");
-	check(feed_take(&p, "\033[13u", 0, &ev) && ev.key == KEY_ENTER,
+	check(feed_take(p, "\033[13u", 0, &ev) && ev.key == KEY_ENTER,
 		"a kitty Enter is Enter");
-	check(feed_take(&p, "\033[9u", 0, &ev) && ev.key == KEY_TAB,
+	check(feed_take(p, "\033[9u", 0, &ev) && ev.key == KEY_TAB,
 		"a kitty Tab is Tab");
-	check(feed_take(&p, "\033[65288u", 0, &ev) && ev.key == KEY_BACKSPACE,
+	check(feed_take(p, "\033[65288u", 0, &ev) && ev.key == KEY_BACKSPACE,
 		"a kitty Backspace is Backspace");
-	check(feed_take(&p, "\033[49u", 0, &ev) && ev.key == '1',
+	check(feed_take(p, "\033[49u", 0, &ev) && ev.key == '1',
 		"a kitty 1 selects weapon 1");
+	input_free(p);
 }
 
 static void test_kitty_release_of_unheld(void)
 {
-	struct input_parser p;
+	input_parser *p = input_new();
 	struct input_key_event ev;
 
-	parser_reset(&p);
 	/* Release without a seen press (state carried over a resize or
 	 * a missed sequence): deliver it; the engine clears the key.
 	 */
-	check(feed_take(&p, "\033[119;1:3u", 0, &ev) && ev.pressed == 0 &&
+	check(feed_take(p, "\033[119;1:3u", 0, &ev) && ev.pressed == 0 &&
 		ev.key == KEY_UPARROW,
 		"a release for an unseen press still reports up");
+	input_free(p);
 }
 
 /* --- Quitting ------------------------------------------------------------- */
 
 static void test_exit_requests(void)
 {
-	struct input_parser p;
+	input_parser *p = input_new();
 	struct input_key_event ev;
 
-	parser_reset(&p);
-	feed(&p, "\003", 0);
-	check(input_exit_requested(&p), "a legacy Ctrl-C requests exit");
+	feed(p, "\003", 0);
+	check(input_exit_requested(p), "a legacy Ctrl-C requests exit");
 
-	parser_reset(&p);
-	feed(&p, "\033[99;5u", 0);
-	check(input_exit_requested(&p), "a kitty Ctrl-C requests exit");
-	check(input_poll(&p, 0, &ev) == 0,
+	input_free(p);
+	p = input_new();
+	feed(p, "\033[99;5u", 0);
+	check(input_exit_requested(p), "a kitty Ctrl-C requests exit");
+	check(input_poll(p, 0, &ev) == 0,
 		"the quit request itself sends no key event");
+	input_free(p);
 }
 
 /* --- Event-carrying arrow sequences (kitty flag 2, legacy form) ---------- */
 
 static void test_arrow_typed_events(void)
 {
-	struct input_parser p;
+	input_parser *p = input_new();
 	struct input_key_event ev;
 
 	/* Ghostty (and the current kitty spec) send arrow events in the
@@ -313,61 +311,63 @@ static void test_arrow_typed_events(void)
 	 * behavior nudged once, stopped, then resumed on repeats, and
 	 * re-pressed on the release byte).
 	 */
-	parser_reset(&p);
-	feed(&p, "\x1b[1;1:1A", 0);
-	check(input_poll(&p, 0, &ev) == 1 && ev.pressed == 1 &&
+	feed(p, "\x1b[1;1:1A", 0);
+	check(input_poll(p, 0, &ev) == 1 && ev.pressed == 1 &&
 		ev.key == KEY_UPARROW, "typed arrow press lands");
-	check(input_poll(&p, 200, &ev) == 0,
+	check(input_poll(p, 200, &ev) == 0,
 		"a typed arrow press is not timed out (no dead gap)");
-	feed(&p, "\x1b[1;1:2A", 200);
-	check(input_poll(&p, 200, &ev) == 0,
+	feed(p, "\x1b[1;1:2A", 200);
+	check(input_poll(p, 200, &ev) == 0,
 		"a typed arrow repeat sends no duplicate event");
-	check(input_poll(&p, 400, &ev) == 0,
+	check(input_poll(p, 400, &ev) == 0,
 		"the arrow stays held across typed repeats");
-	feed(&p, "\x1b[1;1:3A", 400);
-	check(input_poll(&p, 400, &ev) == 1 && ev.pressed == 0 &&
+	feed(p, "\x1b[1;1:3A", 400);
+	check(input_poll(p, 400, &ev) == 1 && ev.pressed == 0 &&
 		ev.key == KEY_UPARROW, "a typed arrow release reports up");
-	check(input_poll(&p, 600, &ev) == 0,
+	check(input_poll(p, 600, &ev) == 0,
 		"the release byte does not re-press the arrow");
 
 	/* Untyped arrow with a modifier (`CSI 1;2A`, a terminal without
 	 * flag 2): legacy semantics — press, then the timed release.
 	 */
-	parser_reset(&p);
-	feed(&p, "\x1b[1;2A", 0);
-	check(input_poll(&p, 0, &ev) == 1 && ev.pressed == 1 &&
+	input_free(p);
+	p = input_new();
+	feed(p, "\x1b[1;2A", 0);
+	check(input_poll(p, 0, &ev) == 1 && ev.pressed == 1 &&
 		ev.key == KEY_UPARROW,
 		"an untyped modified arrow presses");
-	check(input_poll(&p, 107, &ev) == 1 && ev.pressed == 0,
+	check(input_poll(p, 107, &ev) == 1 && ev.pressed == 0,
 		"an untyped modified arrow releases on the timer");
+	input_free(p);
 }
 
 static void test_arrow_codepoints(void)
 {
-	struct input_parser p;
+	input_parser *p = input_new();
 	struct input_key_event ev;
 
 	/* The 2021 spec's PUA codepoints for arrows (retired, but some
 	 * terminals may still send them): 57350/57351 are left/right,
 	 * 57354/57355 were page up/down — never left/right.
 	 */
-	parser_reset(&p);
-	feed(&p, "\x1b[57350u", 0);
-	check(input_poll(&p, 0, &ev) == 1 && ev.pressed == 1 &&
+	feed(p, "\x1b[57350u", 0);
+	check(input_poll(p, 0, &ev) == 1 && ev.pressed == 1 &&
 		ev.key == KEY_LEFTARROW,
 		"the retired left-arrow codepoint turns left");
-	parser_reset(&p);
-	feed(&p, "\x1b[57355u", 0);
-	check(input_poll(&p, 0, &ev) == 1 && ev.pressed == 1 &&
+	input_free(p);
+	p = input_new();
+	feed(p, "\x1b[57355u", 0);
+	check(input_poll(p, 0, &ev) == 1 && ev.pressed == 1 &&
 		ev.key == KEY_PGDN,
 		"57355 is page-down, not a right turn");
+	input_free(p);
 }
 
 /* --- A recorded whole-session stream -------------------------------------- */
 
 static void test_recorded_session(void)
 {
-	struct input_parser p;
+	input_parser *p = input_new();
 	struct input_key_event ev;
 
 	/* What one second of play looks like from an xterm: start
@@ -376,22 +376,21 @@ static void test_recorded_session(void)
 	 * everything. Every key byte presses (BIOS-repeat semantics);
 	 * the ups are the timed releases only.
 	 */
-	parser_reset(&p);
-	feed(&p, "w\033[C\033[C a ", 0);
+	feed(p, "w\033[C\033[C a ", 0);
 
-	check(input_poll(&p, 0, &ev) == 1 && ev.key == KEY_UPARROW &&
+	check(input_poll(p, 0, &ev) == 1 && ev.key == KEY_UPARROW &&
 		ev.pressed == 1, "session: w presses");
-	check(input_poll(&p, 0, &ev) == 1 && ev.key == KEY_RIGHTARROW &&
+	check(input_poll(p, 0, &ev) == 1 && ev.key == KEY_RIGHTARROW &&
 		ev.pressed == 1, "session: arrow presses");
-	check(input_poll(&p, 0, &ev) == 1 && ev.key == KEY_RIGHTARROW &&
+	check(input_poll(p, 0, &ev) == 1 && ev.key == KEY_RIGHTARROW &&
 		ev.pressed == 1, "session: arrow repeat presses again (menus step)");
-	check(input_poll(&p, 0, &ev) == 1 && ev.key == KEY_FIRE,
+	check(input_poll(p, 0, &ev) == 1 && ev.key == KEY_FIRE,
 		"session: space fires");
-	check(input_poll(&p, 0, &ev) == 1 && ev.key == KEY_STRAFE_L,
+	check(input_poll(p, 0, &ev) == 1 && ev.key == KEY_STRAFE_L,
 		"session: a strafes");
-	check(input_poll(&p, 0, &ev) == 1 && ev.pressed == 1 &&
+	check(input_poll(p, 0, &ev) == 1 && ev.pressed == 1 &&
 		ev.key == KEY_FIRE, "session: repeat fire presses again (stays firing)");
-	check(input_poll(&p, 28, &ev) == 0,
+	check(input_poll(p, 28, &ev) == 0,
 		"session: keys held (no releases yet)");
 
 	/* Letting go: every held key releases (batch order is the
@@ -399,7 +398,7 @@ static void test_recorded_session(void)
 	 */
 	int seen_up = 0, seen_right = 0, seen_fire = 0, seen_strafe = 0;
 
-	while (input_poll(&p, 2000, &ev)) {
+	while (input_poll(p, 2000, &ev)) {
 		if (ev.pressed != 0)
 			continue;
 		if (ev.key == KEY_UPARROW)
@@ -413,7 +412,8 @@ static void test_recorded_session(void)
 	}
 	check(seen_up && seen_right && seen_fire && seen_strafe,
 		"session: every held key releases");
-	check(input_poll(&p, 2000, &ev) == 0, "session: all quiet");
+	check(input_poll(p, 2000, &ev) == 0, "session: all quiet");
+	input_free(p);
 }
 
 int main(void)

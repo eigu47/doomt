@@ -3,8 +3,9 @@
 # tests, and the Seam 2 pty end-to-end smoke.
 #
 # Ticket-01 acceptance tests (build, --version/--help, fail-fast
-# paths), ticket-02 video contract tests, and ticket-03 input/loop
-# contract tests + pty smoke:
+# paths), ticket-02 video contract tests, ticket-03 input/loop
+# contract tests + pty smoke, ticket-04 WAD locating, and ticket-05
+# audio contract tests:
 #   - make fetches the engine at the Engine pin and compiles one doomt binary
 #   - doomt --version prints the project version
 #   - doomt --help lists known flags
@@ -13,10 +14,13 @@
 #   - input contract: raw key bytes in -> key events out (fake clock)
 #   - loop pacing: frames one frame-time apart under a fake clock
 #   - wad contract: search order in -> chosen path or precise error out
-#   - pty smoke: controls screen, WAD discovery, gameplay input, clean teardown
+#   - audio contract: lumps/scores in -> asserted samples out, no device
+#   - pty smoke: controls screen, WAD discovery, gameplay input, clean
+#     teardown — with audio (real device or silent fallback) and forced
+#     silent mode (DOOMT_NOAUDIO=1)
 #
-# Everything but the pty smoke runs without a terminal, a WAD, or an
-# audio device; the pty smoke needs python3 and a WAD (it skips with a
+# Everything but the pty smokes runs without a terminal, a WAD, or an
+# audio device; the pty smokes need python3 and a WAD (they skip with a
 # clear note when either is missing).
 
 set -u
@@ -58,6 +62,7 @@ check_match "--help mentions --version" '--version' "$help_out"
 check_match "--help mentions --help" '--help' "$help_out"
 check_match "--help mentions --test-pattern" '--test-pattern' "$help_out"
 check_match "--help mentions --controls" '--controls' "$help_out"
+check_match "--help mentions --no-music" '--no-music' "$help_out"
 
 # --- --test-pattern: the renderer demo, sized to the terminal -----------------
 # COLUMNS/LINES stand in for a real terminal size (main.c probes the pty
@@ -124,20 +129,49 @@ contract_suite video build/videotest
 contract_suite input build/inputtest
 contract_suite "loop pacing" build/looptest
 contract_suite "wad locating" build/wadtest
+contract_suite audio build/audiotest
+
+# The audio contract tests also take a real WAD when one is around:
+# the GENMIDI bank, a real MUS score, and a real DS lump decoded and
+# rendered for real. Several WAD names are probed — the Shareware WAD
+# is the expected one, but a full game's WAD carries the same data.
+for name in doom1.wad doom.wad doom2.wad freedoom1.wad; do
+  for wad in "$HOME/.local/share/doomt/$name" \
+	"${DOOMWADDIR:-}/$name" "$name"; do
+    if [ -f "$wad" ]; then
+      if out=$(./build/audiotest "$wad" 2>&1); then
+        ok "audio contract tests pass on the real WAD"
+      else
+        bad "audio contract tests pass on the real WAD"
+        printf '%s\n' "$out" | grep '^not ok' >&2 || printf '%s\n' "$out" >&2
+      fi
+      break 2
+    fi
+  done
+done
 
 # --- Seam 2: pty end-to-end smoke ----------------------------------------------
 
-if command -v python3 >/dev/null 2>&1; then
-  pty_out=$(python3 tests/ptytest.py 2>&1); pty_rc=$?
-  if [ "$pty_rc" -eq 0 ]; then
-    ok "pty smoke passes"
+# pty_suite <name> [env prefix assignments] — the pty smoke run in a
+# given audio configuration (the machine's own device, or forced
+# silent via DOOMT_NOAUDIO=1).
+pty_suite() {
+  name=$1; shift
+  if command -v python3 >/dev/null 2>&1; then
+    pty_out=$(env "$@" python3 tests/ptytest.py 2>&1); pty_rc=$?
+    if [ "$pty_rc" -eq 0 ]; then
+      ok "$name"
+    else
+      bad "$name"
+      printf '%s\n' "$pty_out" | grep -E '^(not ok|Traceback)' >&2 || printf '%s\n' "$pty_out" >&2
+    fi
   else
-    bad "pty smoke passes"
-    printf '%s\n' "$pty_out" | grep -E '^(not ok|Traceback)' >&2 || printf '%s\n' "$pty_out" >&2
+    echo "skip - $name (python3 not on PATH)"
   fi
-else
-  echo "skip - pty smoke (python3 not on PATH)"
-fi
+}
+
+pty_suite "pty smoke passes"
+pty_suite "silent-mode pty smoke passes" DOOMT_NOAUDIO=1
 
 # Rest of the suite assumes a built binary; leave it behind.
 

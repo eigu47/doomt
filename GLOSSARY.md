@@ -35,6 +35,10 @@ _Avoid_: ROM, game data
 In-game music synthesized by emulating the original Yamaha OPL2 chip (single-file Nuked-OPL3 emulator) inside the miniaudio stream. No soundfonts or external deps.
 _Avoid_: MIDI music, soundtrack
 
+**Audio stream**:
+The one audio stream the whole game plays through: miniaudio's device callback pulls mixed sound effects and OPL music from the pure mixer (mix.c) on its own thread. When no device exists the game runs silent; `DOOMT_NOAUDIO=1` forces that path.
+_Avoid_: sound server, audio backend (that's miniaudio, the compiled-in library)
+
 **Controls screen**:
 The key-layout help shown once at first launch (a marker file in the game's data directory records having seen it), before the engine starts, waiting on Enter. Also available with `doomt --controls`.
 _Avoid_: tutorial, splash screen

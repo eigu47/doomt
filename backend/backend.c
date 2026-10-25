@@ -18,7 +18,9 @@
  *
  * Timers are real (DG_SleepMs/DG_GetTicksMs); the main loop that
  * paces frames around them lives in main.c via loop.c (topic 03).
- * Audio hooks arrive with topic 05.
+ * The audio hooks are the engine's sound modules (dgsound.c, topic
+ * 05), which run against the audio device (audio.c) on its own
+ * callback thread — the DG contract itself stays terminal-only.
  *
  * Note on the two output paths: frame/teardown bytes go through raw
  * write(2) (stdout is in raw mode); the controls screen and window

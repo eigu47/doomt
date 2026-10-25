@@ -30,6 +30,12 @@
 #define ENGINE_PIN "unknown"
 #endif
 
+/* doomt's own flag for disabling music; it becomes the engine's
+ * -nomusic in the argv we build (and the literal is shared between
+ * the parse loop and the argv builder below).
+ */
+#define DOOMT_FLAG_NO_MUSIC "--no-music"
+
 static void print_version(void)
 {
 	printf("doomt " DOOMT_VERSION "\n");
@@ -47,9 +53,13 @@ static void print_usage(FILE *out)
 	fprintf(out, "  --help          show this help and exit\n");
 	fprintf(out, "  --test-pattern  fill the terminal with a rendered test pattern and exit\n");
 	fprintf(out, "  --controls      show the controls screen and exit\n");
+	fprintf(out, "  --no-music      disable OPL music (sound effects stay on)\n");
 	fprintf(out, "\n");
 	fprintf(out, "Engine flags:\n");
 	fprintf(out, "  Any other arguments are passed straight to the Doom engine.\n");
+	fprintf(out, "\n");
+	fprintf(out, "Environment:\n");
+	fprintf(out, "  DOOMT_NOAUDIO=1  run without an audio device (silent)\n");
 }
 
 /* The test-pattern demo: paint a synthetic framebuffer (the engine is
@@ -237,17 +247,54 @@ static int user_gave_iwad(int argc, char **argv)
 	return 0;
 }
 
-static int run_game(int argc, char **argv)
+/* Build the engine's argv: doomt's own flags become engine flags
+ * (--no-music is the engine's -nomusic), the located WAD rides as
+ * -iwad, and the user's own flags pass through untouched.
+ */
+static char **build_game_argv(int argc, char **argv, int no_music,
+	const char *iwad_path, int *out_argc)
+{
+	int extra = (no_music ? 1 : 0) + (iwad_path ? 2 : 0);
+	char **game_argv = malloc((size_t)(argc + extra) * sizeof(char *));
+	int n = 0;
+
+	if (!game_argv)
+		return NULL;
+
+	game_argv[n++] = argv[0];
+	if (no_music)
+		game_argv[n++] = (char *)"-nomusic";
+	if (iwad_path) {
+		char *path = strdup(iwad_path);
+
+		if (!path) {
+			free(game_argv);
+			return NULL;
+		}
+		game_argv[n++] = (char *)"-iwad";
+		game_argv[n++] = path;
+	}
+	for (int i = 1; i < argc; i++)
+		if (strcmp(argv[i], DOOMT_FLAG_NO_MUSIC) != 0)
+			game_argv[n++] = argv[i];
+	*out_argc = n;
+	return game_argv;
+}
+
+static int run_game(int argc, char **argv, int no_music)
 {
 	char data_dir[512];
 	char wadpath[512];
 	char err[1024];
 	char **game_argv;
-	char *iwad_path;
+	int game_argc;
+	const char *iwad_path = NULL;
 	struct wad_search search;
 
 	if (user_gave_iwad(argc, argv)) {
-		doomgeneric_Create(argc, argv);
+		/* The engine owns -iwad (and its error messages). */
+		game_argv = build_game_argv(argc, argv, no_music, NULL,
+			&game_argc);
 	} else {
 		doomt_data_dir(data_dir, sizeof(data_dir));
 		search.data_dir = data_dir;
@@ -264,23 +311,16 @@ static int run_game(int argc, char **argv)
 			fprintf(stderr, "doomt: %s\n", err);
 			return 1;
 		}
-		/* Hand the engine the chosen WAD as -iwad, in front of
-		 * the user's own flags. */
-		game_argv = malloc((size_t)(argc + 2) * sizeof(char *));
-		iwad_path = strdup(wadpath);
-		if (!game_argv || !iwad_path) {
-			free(game_argv);
-			free(iwad_path);
-			fprintf(stderr, "doomt: out of memory\n");
-			return 1;
-		}
-		game_argv[0] = argv[0];
-		game_argv[1] = "-iwad";
-		game_argv[2] = iwad_path;
-		for (int i = 1; i < argc; i++)
-			game_argv[i + 2] = argv[i];
-		doomgeneric_Create(argc + 2, game_argv);
+		/* Hand the engine the chosen WAD as -iwad. */
+		iwad_path = wadpath;
+		game_argv = build_game_argv(argc, argv, no_music, wadpath,
+			&game_argc);
 	}
+	if (!game_argv) {
+		fprintf(stderr, "doomt: out of memory\n");
+		return 1;
+	}
+	doomgeneric_Create(game_argc, game_argv);
 
 	const struct loop_config cfg = {
 		NULL, loop_frame, loop_quit, loop_now, loop_sleep
@@ -292,6 +332,8 @@ static int run_game(int argc, char **argv)
 
 int main(int argc, char **argv)
 {
+	int no_music = 0;
+
 	for (int i = 1; i < argc; i++) {
 		if (strcmp(argv[i], "--version") == 0) {
 			print_version();
@@ -308,9 +350,12 @@ int main(int argc, char **argv)
 			print_controls();
 			return 0;
 		}
+		if (strcmp(argv[i], DOOMT_FLAG_NO_MUSIC) == 0) {
+			no_music = 1;
+		}
 	}
 
 	maybe_show_first_launch_controls();
 
-	return run_game(argc, argv);
+	return run_game(argc, argv, no_music);
 }

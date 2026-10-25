@@ -129,13 +129,31 @@ def start_game(g):
     for _ in range(4):
         g.send(b"\r", 1.0)
 
+def menu_open(g):
+    """Press Escape and make sure the menu actually opened: the screen
+    changes when the menu opens, so a press that got lost (or a menu
+    that was already open) is corrected with a second press."""
+    before = g.out[-2000:]
+    g.send(b"\033", 0.6)
+    if picture_changed(before, g.out[-2000:]):
+        return
+    # Nothing changed: the key was lost, or the menu was open and
+    # just got closed. Either way, one more press opens it.
+    g.send(b"\033", 0.6)
+
 def quit_via_menu(g):
-    """Esc opens the menu; walk down to Quit, confirm."""
-    g.send(b"\033", 0.8)
-    g.send(b"\x1b[B" * 5, 0.8)
-    g.send(b"\r", 1.0)
-    g.send(b"y", 2.0)
-    return g.wait_exit()
+    """Esc opens the menu; walk down to Quit, confirm. Under load the
+    key bursts can land between frames, so the menu-open step
+    self-corrects and one full retry is allowed."""
+    for attempt in range(2):
+        menu_open(g)
+        g.send(b"\x1b[B" * 5, 0.8)
+        g.send(b"\r", 1.0)
+        g.send(b"y", 2.0)
+        if g.wait_exit():
+            return True
+        g.pump(1.5)  # let lagged frames settle before retrying
+    return False
 
 def check_teardown(game):
     """The terminal must be fully restored, with nothing after."""

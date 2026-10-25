@@ -12,7 +12,8 @@
 #   - video contract: framebuffer in -> exact escape-stream out
 #   - input contract: raw key bytes in -> key events out (fake clock)
 #   - loop pacing: frames one frame-time apart under a fake clock
-#   - pty smoke: controls screen, gameplay input, clean teardown
+#   - wad contract: search order in -> chosen path or precise error out
+#   - pty smoke: controls screen, WAD discovery, gameplay input, clean teardown
 #
 # Everything but the pty smoke runs without a terminal, a WAD, or an
 # audio device; the pty smoke needs python3 and a WAD (it skips with a
@@ -122,6 +123,7 @@ contract_suite() {
 contract_suite video build/videotest
 contract_suite input build/inputtest
 contract_suite "loop pacing" build/looptest
+contract_suite "wad locating" build/wadtest
 
 # --- Seam 2: pty end-to-end smoke ----------------------------------------------
 

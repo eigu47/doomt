@@ -133,7 +133,7 @@ ENGINE_SOURCES := \
 ENGINE_OBJS := $(addprefix $(OBJDIR)/,$(ENGINE_SOURCES:.c=.o))
 
 BACKEND_SRCS := backend/main.c backend/backend.c backend/video.c \
-	backend/input.c backend/term.c backend/loop.c
+	backend/input.c backend/term.c backend/loop.c backend/wad.c
 BACKEND_OBJS := $(addprefix $(OBJDIR)/,$(notdir $(BACKEND_SRCS:.c=.o)))
 
 # Seam 1 contract tests (Testing Decisions): the pure video module via
@@ -145,6 +145,7 @@ BACKEND_OBJS := $(addprefix $(OBJDIR)/,$(notdir $(BACKEND_SRCS:.c=.o)))
 VIDEOTEST := $(BUILD)/videotest
 INPUTTEST := $(BUILD)/inputtest
 LOOPTEST := $(BUILD)/looptest
+WADTEST := $(BUILD)/wadtest
 
 .PHONY: all
 # Two-phase: the engine must be fetched before the engine-object pattern
@@ -157,7 +158,7 @@ all:
 .PHONY: test
 test:
 	@$(MAKE) --no-print-directory all
-	@$(MAKE) --no-print-directory $(VIDEOTEST) $(INPUTTEST) $(LOOPTEST)
+	@$(MAKE) --no-print-directory $(VIDEOTEST) $(INPUTTEST) $(LOOPTEST) $(WADTEST)
 	sh tests/run.sh
 
 $(VIDEOTEST): tests/videotest.c backend/video.c backend/video.h | $(BUILD)
@@ -171,6 +172,10 @@ $(INPUTTEST): tests/inputtest.c backend/input.c backend/input.h | $(BUILD)
 $(LOOPTEST): tests/looptest.c backend/loop.c backend/loop.h | $(BUILD)
 	@echo '[Compiling $@]'
 	@$(CC) $(CPPFLAGS) $(CFLAGS) -Ibackend tests/looptest.c backend/loop.c -o $@
+
+$(WADTEST): tests/wadtest.c backend/wad.c backend/wad.h | $(BUILD)
+	@echo '[Compiling $@]'
+	@$(CC) $(CPPFLAGS) $(CFLAGS) -Ibackend tests/wadtest.c backend/wad.c -o $@
 
 $(PROJECT): $(ENGINE_STAMP) $(BACKEND_OBJS) $(ENGINE_OBJS) | preflight
 	@echo '[Linking $@]'

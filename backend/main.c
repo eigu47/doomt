@@ -11,6 +11,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <unistd.h>
@@ -19,6 +20,7 @@
 #include "doomgeneric.h"
 #include "loop.h"
 #include "video.h"
+#include "wad.h"
 
 #ifndef DOOMT_VERSION
 #define DOOMT_VERSION "unknown"
@@ -220,6 +222,74 @@ static void loop_sleep(void *ud, uint32_t ms)
 	DG_SleepMs(ms);
 }
 
+/* --- WAD resolution (ticket 04) ---------------------------------------------- */
+
+/* An explicit -iwad passes through untouched; the engine owns it
+ * (and its error messages) in that case. Case-insensitive, matching
+ * the engine's own parm lookup, so -IWAD doesn't get shadowed by an
+ * injected flag.
+ */
+static int user_gave_iwad(int argc, char **argv)
+{
+	for (int i = 1; i < argc; i++)
+		if (strcasecmp(argv[i], "-iwad") == 0)
+			return 1;
+	return 0;
+}
+
+static int run_game(int argc, char **argv)
+{
+	char data_dir[512];
+	char wadpath[512];
+	char err[1024];
+	char **game_argv;
+	char *iwad_path;
+	struct wad_search search;
+
+	if (user_gave_iwad(argc, argv)) {
+		doomgeneric_Create(argc, argv);
+	} else {
+		doomt_data_dir(data_dir, sizeof(data_dir));
+		search.data_dir = data_dir;
+		search.doomwaddir = getenv("DOOMWADDIR");
+		search.cwd = ".";
+		int rc = wad_locate(&search, wadpath, sizeof(wadpath),
+			err, sizeof(err));
+		if (rc != WAD_FOUND) {
+			/* The locator's message names the file, where it
+			 * was looked for, and the fix (spec story 12);
+			 * printed in cooked mode, before the terminal
+			 * is touched.
+			 */
+			fprintf(stderr, "doomt: %s\n", err);
+			return 1;
+		}
+		/* Hand the engine the chosen WAD as -iwad, in front of
+		 * the user's own flags. */
+		game_argv = malloc((size_t)(argc + 2) * sizeof(char *));
+		iwad_path = strdup(wadpath);
+		if (!game_argv || !iwad_path) {
+			free(game_argv);
+			free(iwad_path);
+			fprintf(stderr, "doomt: out of memory\n");
+			return 1;
+		}
+		game_argv[0] = argv[0];
+		game_argv[1] = "-iwad";
+		game_argv[2] = iwad_path;
+		for (int i = 1; i < argc; i++)
+			game_argv[i + 2] = argv[i];
+		doomgeneric_Create(argc + 2, game_argv);
+	}
+
+	const struct loop_config cfg = {
+		NULL, loop_frame, loop_quit, loop_now, loop_sleep
+	};
+	loop_run(&cfg);
+
+	return 0;
+}
+
 int main(int argc, char **argv)
 {
 	for (int i = 1; i < argc; i++) {
@@ -242,12 +312,5 @@ int main(int argc, char **argv)
 
 	maybe_show_first_launch_controls();
 
-	doomgeneric_Create(argc, argv);
-
-	const struct loop_config cfg = {
-		NULL, loop_frame, loop_quit, loop_now, loop_sleep
-	};
-	loop_run(&cfg);
-
-	return 0;
+	return run_game(argc, argv);
 }

@@ -3,6 +3,10 @@
 # key stream goes in and the suite asserts:
 #
 #   - the controls screen shows at first launch (and only then)
+#   - the WAD is found by itself: a set DOOMWADDIR wins (story 10),
+#     else the data dir the installer fills (ticket 04)
+#   - a missing WAD is doomt's own precise error, before the terminal
+#     is touched
 #   - frames are produced while the game runs
 #   - input changes what's on screen (holding W moves the view)
 #   - the game exits cleanly (menu quit, and Ctrl-C) with the terminal
@@ -11,13 +15,13 @@
 #
 # Needs a WAD (the Shareware WAD): pass its directory as DOOMWADDIR or
 # place doom1.wad in ~/.local/share/doomt/. Without one, the no-WAD
-# flow still runs (controls screen + clean teardown) and the playable
-# checks are skipped with a note.
+# flow still runs (controls screen + doomt's missing-WAD error) and
+# the playable checks are skipped with a note.
 #
 # Run directly (python3 tests/ptytest.py) or via make test.
 # Exit code 0 = pass, 1 = failure.
 
-import os, pty, sys, time, select, subprocess, struct, termios, fcntl, tempfile
+import os, pty, sys, time, select, subprocess, struct, shutil, termios, fcntl, tempfile
 
 BINARY = os.path.join(os.path.dirname(__file__), "..", "doomt")
 COLS, ROWS = 80, 24
@@ -50,10 +54,15 @@ def check(cond, name):
 class Game:
     """doomt attached to a pty, driven by timed byte bursts."""
 
-    def __init__(self, args=None, data_home=None):
+    def __init__(self, args=None, data_home=None, doomwaddir=None):
         env = dict(os.environ)
         if data_home is not None:
             env["HOME"] = data_home
+        # The WAD stages under test are exactly what we say they are.
+        if doomwaddir is not None:
+            env["DOOMWADDIR"] = doomwaddir
+        else:
+            env.pop("DOOMWADDIR", None)
         env.setdefault("TERM", "xterm-256color")
         env.setdefault("COLORTERM", "truecolor")
         env.setdefault("LANG", "C.UTF-8")
@@ -136,8 +145,8 @@ def check_teardown(game):
     check(len(tail) < 4, "no output after teardown")
 
 def test_no_wad_flow():
-    """Controls screen on first launch only; clean teardown even when
-    the engine errors out for a missing WAD."""
+    """The missing-WAD path (ticket 04): doomt's own precise error in
+    cooked mode — nothing found, nonzero exit, terminal untouched."""
     home = tempfile.mkdtemp(prefix="doomt-pty-")
     g = Game(data_home=home)
     g.pump(1.5)
@@ -151,8 +160,12 @@ def test_no_wad_flow():
     check(exited, "a missing WAD still exits (no hang, no kill needed)")
     if exited:
         check(g.proc.poll() != 0, "the missing-WAD error is reported nonzero")
-    check(b"\033[?1049l" in g.out and b"\033[?25h" in g.out,
-        "teardown restores cursor and screen")
+    check(b"no WAD file found" in g.out,
+        "the missing-WAD error is doomt's own message")
+    check(b"DOOMWADDIR" in g.out,
+        "the missing-WAD error names where it looked and the fix")
+    check(b"\033[?1049h" not in g.out,
+        "the missing-WAD path never touches the terminal state")
     g.kill()
 
     # Second launch with the same data home: no controls screen again.
@@ -163,9 +176,10 @@ def test_no_wad_flow():
     g2.kill()
 
 def test_playable_flow(wad):
-    """Title -> start a game -> move -> quit through the menu."""
+    """Title -> start a game -> move -> quit through the menu. The WAD
+    is supplied the way a Doom owner does: a set DOOMWADDIR (story 10)."""
     home = tempfile.mkdtemp(prefix="doomt-pty-")
-    g = Game(["-iwad", wad], data_home=home)
+    g = Game(data_home=home, doomwaddir=os.path.dirname(wad))
     try:
         g.pump(1.5)
         check(b"Press Enter to play" in g.out,
@@ -198,10 +212,32 @@ def test_playable_flow(wad):
     finally:
         g.kill()
 
+def test_data_dir_flow(wad):
+    """The data-dir stage (ticket 04): the WAD the installer downloads
+    is found with no DOOMWADDIR and no -iwad."""
+    home = tempfile.mkdtemp(prefix="doomt-pty-")
+    datadir = os.path.join(home, ".local/share/doomt")
+    os.makedirs(datadir, exist_ok=True)
+    shutil.copy(wad, os.path.join(datadir, "doom1.wad"))
+    g = Game(data_home=home)
+    try:
+        g.pump(1.5)
+        g.send(b"\n", 2.0)
+        frames_before = len(g.out)
+        g.pump(1.5)
+        check(len(g.out) > frames_before + 1000,
+            "data-dir flow: the shareware WAD is found and the game runs")
+        check(b"no WAD file found" not in g.out,
+            "data-dir flow: no missing-WAD error")
+        g.send(b"\003", 2.0)  # Ctrl-C out
+        check(g.wait_exit(), "data-dir flow: exits cleanly")
+    finally:
+        g.kill()
+
 def test_ctrl_c_flow(wad):
     """Ctrl-C mid-game exits cleanly with the terminal restored."""
     home = tempfile.mkdtemp(prefix="doomt-pty-")
-    g = Game(["-iwad", wad], data_home=home)
+    g = Game(data_home=home, doomwaddir=os.path.dirname(wad))
     try:
         g.pump(1.5)
         g.send(b"\n", 2.0)
@@ -220,6 +256,7 @@ def main():
 
     if wad:
         test_playable_flow(wad)
+        test_data_dir_flow(wad)
         test_ctrl_c_flow(wad)
     else:
         skip("playable pty flow (no WAD found: set DOOMWADDIR or put "

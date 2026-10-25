@@ -15,12 +15,6 @@
 #define RELEASE_MS_PLAIN 50
 #define RELEASE_MS_ARROW 80
 
-/* A legacy re-press this far from its scheduled release is a fresh
- * press (send up+down so menus re-step); inside the window it is
- * auto-repeat (extend the release, no duplicate event).
- */
-#define REPRESS_SLACK_MS 25
-
 /* A lone Escape in the legacy path stands alone after this long. */
 #define ESC_TIMEOUT_MS 150
 
@@ -81,29 +75,17 @@ static void schedule_release(struct input_parser *p, unsigned char key,
 		p->pending[i].deadline = now_ms + delay;
 }
 
-/* The legacy path's press: emit down (up+down for a distinct re-press
- * while already held), then schedule/extend the timed release.
+/* The legacy path's press: every key byte is a keydown (vanilla
+ * BIOS-repeat semantics — a terminal's auto-repeat is just more
+ * keydowns, and duplicate downs are what make menus step while
+ * holding), while the only up is the timed release: scheduled fresh
+ * by every byte, so it lands once the repeats stop. An explicit up
+ * here would flip the engine's held state off within the same tic
+ * (I_GetEvent stops at the first keyup) and holding would never move.
  */
 static void legacy_press(struct input_parser *p, unsigned char key,
 	uint32_t now_ms)
 {
-	if (is_held(p, key)) {
-		int i = find_pending(p, key);
-		int32_t left = i >= 0 ? (int32_t)(p->pending[i].deadline - now_ms)
-			: REPRESS_SLACK_MS + 1;
-
-		if (left > REPRESS_SLACK_MS) {
-			/* Distinct re-press, not auto-repeat. */
-			push_event(p, 0, key);
-			push_event(p, 1, key);
-			schedule_release(p, key, now_ms);
-			return;
-		}
-		/* Auto-repeat: the engine holds the key; just extend. */
-		schedule_release(p, key, now_ms);
-		return;
-	}
-
 	push_event(p, 1, key);
 	mark_held(p, key);
 	schedule_release(p, key, now_ms);
@@ -133,10 +115,16 @@ int input_exit_requested(const struct input_parser *p)
 static unsigned char kitty_arrow(int code)
 {
 	switch (code) {
+	/* The 2021 spec's PUA codepoints for arrows — retired later, but
+	 * some terminals may still send them. The current spec encodes
+	 * arrows as CSI 1;<mods>:<event> A/B/C/D (handled in the CSI
+	 * final-byte branch). */
+	case 57350: return KEY_LEFTARROW;
+	case 57351: return KEY_RIGHTARROW;
 	case 57352: return KEY_UPARROW;
 	case 57353: return KEY_DOWNARROW;
-	case 57354: return KEY_LEFTARROW;
-	case 57355: return KEY_RIGHTARROW;
+	case 57354: return KEY_PGUP;
+	case 57355: return KEY_PGDN;
 	default: return 0;
 	}
 }
@@ -154,6 +142,30 @@ static unsigned char kitty_modifier(int code)
 	case KITK_RIGHT_ALT:
 		return KEY_RALT; /* Alt+arrow strafes, engine-side */
 	default: return 0;
+	}
+}
+
+/* The press/repeat/release dispatch shared by every event-carrying
+ * encoding: the engine holds keys by state between down and up, so a
+ * repeat is neither needed nor wanted, and an exact release is what
+ * makes held keys stop the moment they are lifted.
+ */
+static void kitty_dispatch(struct input_parser *p, unsigned char key,
+	int type)
+{
+	if (type == 1) {
+		if (!is_held(p, key)) {
+			push_event(p, 1, key);
+			mark_held(p, key);
+		}
+	} else if (type == 3) {
+		push_event(p, 0, key);
+		unmark_held(p, key);
+		int i = find_pending(p, key);
+		if (i >= 0) {
+			p->pending[i] = p->pending[p->pending_len - 1];
+			p->pending_len--;
+		}
 	}
 }
 
@@ -182,23 +194,7 @@ static void kitty_event(struct input_parser *p)
 	if (!key)
 		return;
 
-	if (type == 1) {
-		if (!is_held(p, key)) {
-			push_event(p, 1, key);
-			mark_held(p, key);
-		}
-	} else if (type == 3) {
-		push_event(p, 0, key);
-		unmark_held(p, key);
-		int i = find_pending(p, key);
-		if (i >= 0) {
-			p->pending[i] = p->pending[p->pending_len - 1];
-			p->pending_len--;
-		}
-	}
-	/* type 2 (repeat) and anything else: the engine holds keys by
-	 * state, so repeats are neither needed nor wanted.
-	 */
+	kitty_dispatch(p, key, type);
 }
 
 /* --- State machine ------------------------------------------------------ */
@@ -316,19 +312,44 @@ static void parse_byte(struct input_parser *p, unsigned char ch,
 			if (p->prefix == 0 && ch == 'u') {
 				kitty_event(p);
 			} else if (p->prefix == 0 && ch >= 'A' && ch <= 'D') {
-				/* Legacy arrow sequence. (Not the layout
-				 * table: the byte 'A' is the letter key,
-				 * CSI A is the arrow.)
+				/* Arrow sequences. (Not the layout
+				 * table: the byte 'A' is the letter
+				 * key, CSI A is the arrow.)
+				 *
+				 * With event types reported (kitty
+				 * flag 2), the arrow press/repeat/
+				 * release arrives HERE, in the legacy
+				 * form with the event as a sub-
+				 * parameter (`CSI 1;1:3A` = up-arrow
+				 * release): the parameters are the
+				 * only release information this
+				 * encoding can carry. Honor it —
+				 * pushing these through the timed-
+				 * release path makes holds nudge-
+				 * stop-resume and the release byte
+				 * re-press. An untyped sequence
+				 * (`CSI A`, or `CSI 1;2A` from a
+				 * terminal without flag 2) stays on
+				 * the timed release.
 				 */
 				static const unsigned char arrows[4] = {
 					KEY_UPARROW, KEY_DOWNARROW,
 					KEY_RIGHTARROW, KEY_LEFTARROW
 				};
+				unsigned char key = arrows[ch - 'A'];
 
-				legacy_press(p, arrows[ch - 'A'], now_ms);
+				if (p->parm_count > 1 && p->subs[1] != 0)
+					kitty_dispatch(p, key, p->subs[1]);
+				else
+					legacy_press(p, key, now_ms);
 			} else if (p->prefix == 0 && (ch == 'H' || ch == 'F')) {
-				legacy_press(p, ch == 'H' ? KEY_HOME : KEY_END,
-					now_ms);
+				unsigned char key =
+					ch == 'H' ? KEY_HOME : KEY_END;
+
+				if (p->parm_count > 1 && p->subs[1] != 0)
+					kitty_dispatch(p, key, p->subs[1]);
+				else
+					legacy_press(p, key, now_ms);
 			} else if (p->prefix == 0 && ch == '~') {
 				unsigned char key = 0;
 
@@ -348,7 +369,11 @@ static void parse_byte(struct input_parser *p, unsigned char ch,
 				case 23: key = KEY_F11; break;
 				case 24: key = KEY_F12; break;
 				}
-				if (key)
+				if (!key)
+					; /* unhandled ~ key: swallow */
+				else if (p->parm_count > 1 && p->subs[1] != 0)
+					kitty_dispatch(p, key, p->subs[1]);
+				else
 					legacy_press(p, key, now_ms);
 			}
 			/* Everything else (queries, reports, modes) is a

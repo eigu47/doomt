@@ -69,3 +69,39 @@ factored into one helper, no more hard-fail on missing python3, the flaky
 menu-quit check hardened (fresh data dir per run), marker-file test ordering,
 and a `.gitignore` entry for Python caches. The keyboard-quit behaviors that
 differ between real terminals and the rest are noted above.
+
+Follow-up (user report, holding a key does not move): the "distinct
+re-press" branch treated every auto-repeat of an arrow-mapped key ('w',
+'s', the arrows — the 80ms window) as a fresh re-tap, because its test
+measured time-until-deadline (`left = delay - Δ`) against a fixed 25ms
+slack: a repeat 30-50ms after the last byte always left `left > 25` there.
+The parser then emitted up+down per repeat, and the engine's `I_GetEvent`
+stops at the first keyup, so every tic ended with the key up —
+`gamekeydown` never stayed true and holding never moved (single taps
+nudged ~2 frames; menus still stepped, which is how this slipped past the
+pty smoke's whole-frame-diff check). Fix: legacy repeats now follow
+vanilla BIOS-repeat semantics — every key byte presses (duplicate downs
+are harmless to the engine and keep menus stepping), and the only up is
+the timed release, extended by every byte so it lands once repeats stop.
+`inputtest` re-pins this (press-per-byte, held-between-repeats,
+re-tap-after-release, double-Escape sequence). The pty smoke's
+hold-W check (whole-frame diff) still cannot pin held movement on its
+own — under load the game can still be in a menu while the burst
+steps it — so the contract tests are the authoritative pin here.
+
+Follow-up 2 (user report, arrows stutter while WASD is exact, under
+Ghostty): with kitty flag 2 active, arrows arrive in the legacy form
+WITH the event type as a sub-parameter — Ghostty's `key_encode.zig`
+emits press `CSI 1;1:1A`, repeat `CSI 1;1:2A`, release `CSI 1;1:3A`
+(letters arrive as CSI-u: press `CSI 119u`, release `CSI 119;1:3u`).
+The parser dumped all three through the timed-release path, so arrow
+presses nudged once then waited for the repeat timer (the dead gap)
+and the release byte re-pressed. Fix: the CSI final-byte branches for
+arrows (`A`-`D`), Home/End (`H`/`F`) and tilde-keys (`~`) now decode
+the event sub-parameter and use the exact press/repeat/release
+dispatch; untyped sequences (`CSI A`, `CSI 1;2A`) stay on the timed
+release. Also corrected the retired 2021-spec arrow codepoints:
+57350/57351 are left/right (previously unmapped), 57354/57355 are
+page up/down (previously mis-mapped as left/right turns). Verified
+through a pty fed with Ghostty's exact arrow byte shapes: continuous
+hold, no gap, no release re-press.

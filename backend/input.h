@@ -6,18 +6,23 @@
  * current time in milliseconds (a fake one in tests), and get back
  * doomgeneric key events (spec, Testing Decisions: Seam 1).
  *
- * It tracks press and release per key, which a plain terminal only
- * gives you in two different shapes, so both are handled from the same
- * byte stream:
+ * It tracks press and release per key, which a terminal only gives you
+ * in a few different shapes, so all are handled from the same
+ * byte stream (distinguished by the byte stream itself, no capability
+ * probe needed):
  *
- *   - Kitty keyboard protocol sequences (we request all-keys-as-codes
- *     with event types: press 1 / repeat 2 / release 3) — real release
- *     events; repeats are ignored because the engine holds keys by
- *     state between down and up.
- *   - Legacy bytes and CSI/SS3 sequences (arrows, F-keys) — no release
- *     events, so a press schedules a timed release (~2-3 frames) that
- *     terminal auto-repeat keeps extending: the release only lands
- *     after the repeats stop. This is the auto-repeat disambiguation.
+ *   - Kitty keyboard protocol CSI u sequences (we request all-keys-as-
+ *     codes with event types: press 1 / repeat 2 / release 3) — real
+ *     release events; repeats are ignored because the engine holds
+ *     keys by state between down and up. With event types on, arrows
+ *     (and Home/End/tilde keys) arrive in the legacy CSI form carrying
+ *     the event as a sub-parameter (`CSI 1;1:3A` = up-arrow release);
+ *     those are honored with the same exact dispatch.
+ *   - Untyped legacy bytes and CSI/SS3 sequences (arrows, F-keys) — no
+ *     release events, so a press schedules a timed release (~2-3
+ *     frames) that terminal auto-repeat keeps extending: the release
+ *     only lands after the repeats stop. This is the auto-repeat
+ *     disambiguation.
  *
  * The layout is doomt's default control scheme (spec, Input decision):
  * WASD move/strafe, arrows turn/step, Space/Ctrl fire, E use, Shift

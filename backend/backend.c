@@ -5,13 +5,14 @@
  * the outside world. The video half (topic 02) and the input half
  * (topic 03) both wire in here:
  *
- *   DG_DrawFrame  renders the engine's framebuffer through the pure
- *                 renderer (video.c) and writes the escape-sequence
- *                 bytes to stdout, re-fitting to the terminal's
- *                 current size every frame.
+ *   DG_DrawFrame  hands the engine's framebuffer to the video output
+ *                 (the closed handle below), which renders it through
+ *                 the pure renderer (video.c), re-fits to the
+ *                 terminal's current size, and writes the
+ *                 escape-sequence bytes to stdout.
  *   DG_Init       enters the terminal's game mode (term.c), makes the
  *                 one Mode decision (video.c, after raw mode is on),
- *                 then opens the video half.
+ *                 then opens the video output.
  *   DG_GetKey     drains the terminal's raw key bytes through the pure
  *                 parser (input.c) and hands the engine one event per
  *                 call; it runs on the engine's tic clock.
@@ -206,52 +207,95 @@ enum video_mode backend_decide_mode(void)
 		(tmux && *tmux) ? backend_probe_tmux : backend_probe_direct);
 }
 
-int backend_video_open(struct video_output *vo, enum video_mode mode)
+/* The video output's secret (deepening spec, Ticket 2): everything a
+ * frame needs — the terminal's current grid, the Mode decided at
+ * startup, a buffer large enough for a full frame at that grid, and
+ * the one-shot clear-screen state. No caller sees any of it.
+ */
+struct video_output {
+	struct video_grid grid;
+	enum video_mode mode;
+	char *buf;
+	size_t cap;
+	int wipe_pending;
+};
+
+video_output *backend_video_open(enum video_mode mode, int wipe_first)
 {
+	video_output *vo = malloc(sizeof(*vo));
+
+	if (!vo)
+		return NULL;
 	vo->grid = terminal_grid();
 	vo->mode = mode;
 	vo->cap = video_render_capacity(&vo->grid);
 	vo->buf = malloc(vo->cap);
-	return vo->buf ? 0 : -1;
-}
-
-int backend_video_refresh(struct video_output *vo)
-{
-	struct video_grid now = terminal_grid();
-	size_t cap;
-
-	if (now.cols == vo->grid.cols && now.rows == vo->grid.rows &&
-		now.cell_aspect_pct == vo->grid.cell_aspect_pct)
-		return 0;
-
-	vo->grid = now;
-	/* The mode was decided once (GLOSSARY: "Mode decision"); a
-	 * resize re-fits the grid but cannot change what the terminal
-	 * can draw, so the mode is left alone here.
-	 */
-	cap = video_render_capacity(&now);
-	if (cap > vo->cap) {
-		char *grown = realloc(vo->buf, cap);
-
-		if (!grown)
-			return -1;
-		vo->buf = grown;
-		vo->cap = cap;
+	if (!vo->buf) {
+		free(vo);
+		return NULL;
 	}
-	return 0;
+	/* The game screen clears the engine's startup messages once,
+	 * before its first frame lands; a preview caller keeps what
+	 * was already on the screen.
+	 */
+	vo->wipe_pending = wipe_first;
+	return vo;
 }
 
-void backend_video_close(struct video_output *vo)
+int backend_video_frame(video_output *vo, const pixel_t *src, int src_w,
+	int src_h)
 {
+	struct video_grid now;
+	size_t cap, n;
+
+	if (!vo || !src)
+		return 0;
+	/* The engine's startup messages print inside our alternate
+	 * screen; clear once before the first frame lands. Raw write,
+	 * like every frame byte below — stdout is in raw mode.
+	 */
+	if (vo->wipe_pending) {
+		vo->wipe_pending = 0;
+		(void)write(STDOUT_FILENO, "\033[2J\033[H", 7);
+	}
+	/* Re-fit to the terminal's current size: a resize mid-game
+	 * lands on the next frame. The Mode was decided once (GLOSSARY:
+	 * "Mode decision") and cannot change here; only the grid is
+	 * re-fit and the buffer grown.
+	 */
+	now = terminal_grid();
+	if (now.cols != vo->grid.cols || now.rows != vo->grid.rows ||
+		now.cell_aspect_pct != vo->grid.cell_aspect_pct) {
+		vo->grid = now;
+		cap = video_render_capacity(&now);
+		if (cap > vo->cap) {
+			char *grown = realloc(vo->buf, cap);
+
+			if (!grown)
+				return -1;
+			vo->buf = grown;
+			vo->cap = cap;
+		}
+	}
+	n = video_render(vo->mode, &vo->grid, src, src_w, src_h,
+		vo->buf, vo->cap);
+	if (n > 0)
+		(void)write(STDOUT_FILENO, vo->buf, n);
+	return n > 0 ? 0 : -1;
+}
+
+void backend_video_close(video_output *vo)
+{
+	if (!vo)
+		return;
 	free(vo->buf);
-	vo->buf = NULL;
-	vo->cap = 0;
+	free(vo);
 }
 
 /* The engine's screen, as this backend sees it: opened at DG_Init and
- * refreshed for the terminal's current size every frame.
+ * fed a frame every tic.
  */
-static struct video_output screen;
+static video_output *screen;
 
 /* The engine's keyboard: raw bytes in, events out. */
 static struct input_parser keys;
@@ -276,10 +320,12 @@ void DG_Init(void)
 	}
 	/* Raw mode is on, so the decision can ask the terminal for
 	 * itself (GLOSSARY: "Mode decision"): one probe round or one
-	 * tmux query, once, then the video output opens with it.
+	 * tmux query, once, then the video output opens with it —
+	 * wiping the startup messages before its first frame.
 	 */
 	mode = backend_decide_mode();
-	if (backend_video_open(&screen, mode) != 0) {
+	screen = backend_video_open(mode, 1);
+	if (!screen) {
 		fprintf(stderr, "doomt: could not allocate the frame buffer\n");
 		exit(1);
 	}
@@ -290,24 +336,12 @@ void DG_Init(void)
 
 void DG_DrawFrame(void)
 {
-	static int cleared;
-
-	size_t n;
-
-	if (!screen.buf || !DG_ScreenBuffer)
-		return;
-	/* The engine's startup messages print inside our alternate
-	 * screen; clear once before the first frame lands.
+	/* One call renders, re-fits, and writes (deepening spec,
+	 * Ticket 2); the return is ignored — a lost frame is drawn
+	 * again next tic, as before.
 	 */
-	if (!cleared) {
-		cleared = 1;
-		(void)write(STDOUT_FILENO, "\033[2J\033[H", 7);
-	}
-	backend_video_refresh(&screen);
-	n = video_render(screen.mode, &screen.grid, DG_ScreenBuffer,
-		DOOMGENERIC_RESX, DOOMGENERIC_RESY, screen.buf, screen.cap);
-	if (n > 0)
-		(void)write(STDOUT_FILENO, screen.buf, n);
+	(void)backend_video_frame(screen, DG_ScreenBuffer,
+		DOOMGENERIC_RESX, DOOMGENERIC_RESY);
 }
 
 int DG_GetKey(int *pressed, unsigned char *key)

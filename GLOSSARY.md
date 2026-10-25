@@ -57,4 +57,8 @@ _Avoid_: 256-color truecolor (that is the palette tier, not 24-bit), fallback (t
 
 **Mode decision**:
 The one call that picks the render mode, made once at startup after raw mode is on: env strings set the floor, a Capability probe may upgrade (ASCII → 256 → truecolor), `DOOMT_TRUECOLOR`/`DOOMT_ASCII` override last. The terminal is never re-probed on resize; the decision is made exactly once and every caller (game init, `--test-pattern`) uses the same one.
-_Avoid_: detection split across open/refine steps, re-probing per resize, env-only copies of the ladder
+_Avoid_: detection split across steps, re-probing per resize, env-only copies of the ladder
+
+**Video output**:
+The terminal backend's closed video half (deepening ticket 02): callers open it against the terminal's current grid at the decided Mode, hand it one frame at a time (it renders, re-fits the grid on resize, and writes the escape bytes to stdout itself), and close it. The grid, Mode, buffer, capacity, and the one-shot clear-screen state are the module's secret; the pure renderer and the Mode decision remain the test surface.
+_Avoid_: open/refresh/close split, reaching into the frame buffer by hand, test-pattern caller doing its own render/write

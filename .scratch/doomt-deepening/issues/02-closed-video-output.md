@@ -4,7 +4,7 @@
 
 **Blocked by:** 01 (one Mode decision + one quit flag) — same backend glue files; must land after it.
 
-**Status:** ready-for-agent
+**Status:** claimed
 
 - [ ] The video output handle is opaque: grid, mode, buffer, and capacity are not reachable from outside the module.
 - [ ] Open allocates with the mode already decided by ticket 01; draw-one-frame renders, re-fits the grid on resize, and writes the frame internally; close releases.

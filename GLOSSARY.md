@@ -54,3 +54,7 @@ _Avoid_: truecolor detection by env vars alone (that is only the floor), passthr
 **256-color tier**:
 The middle render mode (ticket 08): the same half-block layout with xterm-256 palette SGRs (`38;5;n`/`48;5;n`), claimed wherever a `256color` TERM (tmux panes, ssh) or a probe `Co=256` answer already proves 256 colors — no terminal cooperation needed. Quantizes to the 6×6×6 cube (indices 16–231, nearest level per channel); bands in dark gradients; strictly between truecolor and ASCII.
 _Avoid_: 256-color truecolor (that is the palette tier, not 24-bit), fallback (that is ASCII mode)
+
+**Mode decision**:
+The one call that picks the render mode, made once at startup after raw mode is on: env strings set the floor, a Capability probe may upgrade (ASCII → 256 → truecolor), `DOOMT_TRUECOLOR`/`DOOMT_ASCII` override last. The terminal is never re-probed on resize; the decision is made exactly once and every caller (game init, `--test-pattern`) uses the same one.
+_Avoid_: detection split across open/refine steps, re-probing per resize, env-only copies of the ladder

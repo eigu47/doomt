@@ -578,7 +578,8 @@ static void test_mix_threads(void)
 	void *frames;
 	int16_t pcm[64];
 	struct mus_builder mb;
-	time_t start, end;
+	struct timespec loop_t0, loop_t1;
+	double loop_ms;
 
 	bank_ptrs.main = bank + 8;
 	bank_ptrs.percussion = bank + 8 + 128 * 36;
@@ -596,7 +597,7 @@ static void test_mix_threads(void)
 
 		nanosleep(&ts, NULL);
 	}
-	start = time(NULL);
+	clock_gettime(CLOCK_MONOTONIC, &loop_t0);
 	for (int i = 0; i < 300; i++) {
 		int c = i % MIX_SFX_CHANNELS;
 
@@ -606,12 +607,19 @@ static void test_mix_threads(void)
 		if (i % 50 == 0)
 			mix_music_volume(&m, 100);
 	}
-	end = time(NULL);
+	clock_gettime(CLOCK_MONOTONIC, &loop_t1);
+	loop_ms = (double)(loop_t1.tv_sec - loop_t0.tv_sec) * 1000.0 +
+		(double)(loop_t1.tv_nsec - loop_t0.tv_nsec) / 1e6;
 	s.stop = 1;
 	pthread_join(th, &frames);
 
 	check((long)frames > 0, "mix: the callback thread renders");
-	check(end - start < 10,
+	/* A stall (lock ordering bug) is unbounded: this budget only
+	 * bounds pathological slowness — a real stall hangs the test
+	 * outright. The render thread spins unpaced on purpose, so the
+	 * budget is generous enough to absorb a loaded CI machine
+	 * (second-resolution time() tripped at ~10 s under load). */
+	check(loop_ms < 30000.0,
 		"mix: engine-side calls never stall on the callback");
 	check(s.max_render_ms < 50.0,
 		"mix: no render call overruns its buffer's worth of time");

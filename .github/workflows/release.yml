@@ -1,0 +1,92 @@
+# doomt CI: test every supported platform, and on a git tag produce the
+# Prebuilts the installer serves (ADR-0002, ticket 06).
+#
+# Non-tag runs (push/PR) are test-only: each platform runs the whole
+# suite — the Seam 1 contract tests and the Seam 2 pty end-to-end
+# smoke — against the shareware WAD, so a platform break is caught
+# before users hit it (story 33).
+#
+# Tag runs (v*) additionally package the binary per platform and attach
+# the set to the GitHub Release the installer downloads from:
+#
+#   doomt-linux-x86_64  doomt-linux-aarch64  doomt-macos-aarch64  doomt-macos-x86_64
+#
+# Windows has no native target (spec, Out of Scope): WSL is the
+# documented path, covered by the Linux prebuilts.
+
+name: build
+
+on:
+  push:
+    branches: [master]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-x86_64
+            runs-on: ubuntu-latest
+          - name: linux-aarch64
+            runs-on: ubuntu-24.04-arm
+          - name: macos-aarch64
+            runs-on: macos-15
+          - name: macos-x86_64
+            runs-on: macos-15-intel
+    runs-on: ${{ matrix.runs-on }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install the shareware WAD for the pty smoke
+        run: |
+          curl -fsSL --retry 2 -o /tmp/wad.tar.gz \
+            https://deb.debian.org/debian/pool/non-free/d/doom-wad-shareware/doom-wad-shareware_1.9.fixed.orig.tar.gz
+          mkdir -p "$HOME/.local/share/doomt"
+          tar -xzf /tmp/wad.tar.gz -C "$HOME/.local/share/doomt" --strip-components=1 \
+            doom-wad-shareware-1.9.fixed/doom1.wad
+
+      - name: Test suite on this platform (contract + pty seams)
+        run: sh tests/run.sh
+
+      - name: Package the Prebuilt
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          make -s
+          strip ./doomt 2>/dev/null || true
+          cp ./doomt doomt-${{ matrix.name }}
+
+      - name: Upload the Prebuilt artifact
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: actions/upload-artifact@v4
+        with:
+          name: doomt-${{ matrix.name }}
+          path: doomt-${{ matrix.name }}
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Collect the Prebuilts
+        uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+          path: dist
+
+      - name: Attach the Prebuilts to the release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/doomt-*
+          fail_on_unmatched_files: true
+          generate_release_notes: true

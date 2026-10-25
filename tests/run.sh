@@ -15,6 +15,8 @@
 #   - loop pacing: frames one frame-time apart under a fake clock
 #   - wad contract: search order in -> chosen path or precise error out
 #   - audio contract: lumps/scores in -> asserted samples out, no device
+#   - installer: prebuilt->wad->idempotent->fallback->no-cc paths
+#     (sandboxed, stubbed curl/make — no network)
 #   - pty smoke: controls screen, WAD discovery, gameplay input, clean
 #     teardown — with audio (real device or silent fallback) and forced
 #     silent mode (DOOMT_NOAUDIO=1)
@@ -172,6 +174,16 @@ pty_suite() {
 
 pty_suite "pty smoke passes"
 pty_suite "silent-mode pty smoke passes" DOOMT_NOAUDIO=1
+
+# --- Installer (ticket 06) ------------------------------------------------------
+
+# The installer harness is fully sandboxed (stubbed curl/make, fake
+# HOME), so it runs with no network and touches no real paths.
+if sh tests/installtest.sh; then
+  ok "installer tests pass"
+else
+  bad "installer tests pass"
+fi
 
 # Rest of the suite assumes a built binary; leave it behind.
 

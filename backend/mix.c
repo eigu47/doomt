@@ -12,6 +12,36 @@
 
 #include "mix.h"
 
+#include "oplmus.h"
+
+#include <pthread.h>
+
+/* One playing (or idle) sound-effect channel. PCM arrives already
+ * resampled to the mixer rate (sfxpcm.c), so a channel is a read
+ * cursor plus per-side gains from the engine's volume/panning split.
+ */
+struct mix_channel {
+	const int16_t *pcm;
+	size_t frames;
+	size_t pos;
+	unsigned int gain_l, gain_r;	/* 0-256 */
+	int playing;
+};
+
+/* The mixer's secret (deepening spec, Ticket 3): the lock, the
+ * channels and the OPL player state. The engine's sound modules and
+ * the device callback see only the opaque handle.
+ */
+struct mix {
+	pthread_mutex_t lock;
+	int rate;
+
+	struct mix_channel ch[MIX_SFX_CHANNELS];
+
+	struct oplmus_player music;
+	int music_on;
+};
+
 /* The engine's separation extreme (254, not 255) and the mapping
  * into per-side gains.
  */
@@ -33,22 +63,26 @@ static void split_gains(int vol, int sep, unsigned int *gl,
 	*gr = (unsigned int)right * 256 / 255;
 }
 
-int mix_init(struct mix *m, int rate, const struct oplmus_bank *bank)
+mix *mix_new(int rate, const struct oplmus_bank *bank)
 {
-	memset(m->ch, 0, sizeof(m->ch));
-	memset(&m->music, 0, sizeof(m->music));
+	mix *m = calloc(1, sizeof(*m));
+
+	if (!m)
+		return NULL;
 	pthread_mutex_init(&m->lock, NULL);
 	m->rate = rate;
-	m->music_on = 0;
 	if (bank) {
-		if (oplmus_init(&m->music, rate, bank) != 0)
-			return -1;
+		if (oplmus_init(&m->music, rate, bank) != 0) {
+			pthread_mutex_destroy(&m->lock);
+			free(m);
+			return NULL;
+		}
 		m->music_on = 1;
 	}
-	return 0;
+	return m;
 }
 
-void mix_music_bank(struct mix *m, const struct oplmus_bank *bank)
+void mix_music_bank(mix *m, const struct oplmus_bank *bank)
 {
 	pthread_mutex_lock(&m->lock);
 	oplmus_free(&m->music);
@@ -56,8 +90,12 @@ void mix_music_bank(struct mix *m, const struct oplmus_bank *bank)
 	pthread_mutex_unlock(&m->lock);
 }
 
-void mix_shutdown(struct mix *m)
+void mix_free(mix *m)
 {
+	if (!m)
+		return;
+
+	/* Everything mix_shutdown did, then the handle itself. */
 	pthread_mutex_lock(&m->lock);
 	if (m->music_on) {
 		oplmus_free(&m->music);
@@ -69,9 +107,10 @@ void mix_shutdown(struct mix *m)
 	}
 	pthread_mutex_unlock(&m->lock);
 	pthread_mutex_destroy(&m->lock);
+	free(m);
 }
 
-void mix_start_sfx(struct mix *m, int channel, const int16_t *pcm,
+void mix_start_sfx(mix *m, int channel, const int16_t *pcm,
 	size_t frames, int vol, int sep)
 {
 	if (channel < 0 || channel >= MIX_SFX_CHANNELS)
@@ -88,7 +127,7 @@ void mix_start_sfx(struct mix *m, int channel, const int16_t *pcm,
 	pthread_mutex_unlock(&m->lock);
 }
 
-void mix_params_sfx(struct mix *m, int channel, int vol, int sep)
+void mix_params_sfx(mix *m, int channel, int vol, int sep)
 {
 	if (channel < 0 || channel >= MIX_SFX_CHANNELS)
 		return;
@@ -101,7 +140,7 @@ void mix_params_sfx(struct mix *m, int channel, int vol, int sep)
 	pthread_mutex_unlock(&m->lock);
 }
 
-void mix_stop_sfx(struct mix *m, int channel)
+void mix_stop_sfx(mix *m, int channel)
 {
 	if (channel < 0 || channel >= MIX_SFX_CHANNELS)
 		return;
@@ -112,7 +151,7 @@ void mix_stop_sfx(struct mix *m, int channel)
 	pthread_mutex_unlock(&m->lock);
 }
 
-int mix_sfx_playing(struct mix *m, int channel)
+int mix_sfx_playing(mix *m, int channel)
 {
 	int playing;
 
@@ -125,7 +164,7 @@ int mix_sfx_playing(struct mix *m, int channel)
 	return playing;
 }
 
-int mix_music_load(struct mix *m, const unsigned char *data, size_t len)
+int mix_music_load(mix *m, const unsigned char *data, size_t len)
 {
 	int rc;
 
@@ -135,42 +174,42 @@ int mix_music_load(struct mix *m, const unsigned char *data, size_t len)
 	return rc;
 }
 
-void mix_music_play(struct mix *m, int looping)
+void mix_music_play(mix *m, int looping)
 {
 	pthread_mutex_lock(&m->lock);
 	oplmus_play(&m->music, looping);
 	pthread_mutex_unlock(&m->lock);
 }
 
-void mix_music_stop(struct mix *m)
+void mix_music_stop(mix *m)
 {
 	pthread_mutex_lock(&m->lock);
 	oplmus_stop(&m->music);
 	pthread_mutex_unlock(&m->lock);
 }
 
-void mix_music_pause(struct mix *m)
+void mix_music_pause(mix *m)
 {
 	pthread_mutex_lock(&m->lock);
 	oplmus_pause(&m->music);
 	pthread_mutex_unlock(&m->lock);
 }
 
-void mix_music_resume(struct mix *m)
+void mix_music_resume(mix *m)
 {
 	pthread_mutex_lock(&m->lock);
 	oplmus_resume(&m->music);
 	pthread_mutex_unlock(&m->lock);
 }
 
-void mix_music_volume(struct mix *m, int vol)
+void mix_music_volume(mix *m, int vol)
 {
 	pthread_mutex_lock(&m->lock);
 	oplmus_set_volume(&m->music, vol);
 	pthread_mutex_unlock(&m->lock);
 }
 
-int mix_music_playing(struct mix *m)
+int mix_music_playing(mix *m)
 {
 	int playing;
 
@@ -180,7 +219,7 @@ int mix_music_playing(struct mix *m)
 	return playing;
 }
 
-void mix_render(struct mix *m, int16_t *out, int frames)
+void mix_render(mix *m, int16_t *out, int frames)
 {
 	pthread_mutex_lock(&m->lock);
 

@@ -92,27 +92,26 @@ static void paint_test_pattern(void)
 
 static int run_test_pattern(void)
 {
-	struct video_output vo;
 	/* The same Mode decision the game makes (deepening spec,
 	 * Ticket 1): under the test runner there is no tty, so the
 	 * probe stays silent and the env floor stands.
 	 */
-	enum video_mode mode = backend_decide_mode();
+	video_output *vo = backend_video_open(backend_decide_mode(), 0);
 
-	if (backend_video_open(&vo, mode) != 0) {
+	if (!vo) {
 		fprintf(stderr, "doomt: out of memory sizing the frame buffer\n");
 		return 1;
 	}
 	paint_test_pattern();
-	size_t n = video_render(vo.mode, &vo.grid, pattern, PATTERN_W,
-		PATTERN_H, vo.buf, vo.cap);
-	if (n == 0) {
-		backend_video_close(&vo);
+	/* One call renders and writes (deepening spec, Ticket 2): no
+	 * field access, no render/write steps here.
+	 */
+	if (backend_video_frame(vo, pattern, PATTERN_W, PATTERN_H) != 0) {
+		backend_video_close(vo);
 		fprintf(stderr, "doomt: frame did not fit the render buffer\n");
 		return 1;
 	}
-	fwrite(vo.buf, 1, n, stdout);
-	backend_video_close(&vo);
+	backend_video_close(vo);
 	return 0;
 }
 

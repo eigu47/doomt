@@ -465,7 +465,7 @@ static void test_oplmus(void)
 static void test_mix_basics(void)
 {
 	struct oplmus_bank bank_ptrs;
-	struct mix m;
+	mix *m;
 	unsigned char *bank = make_bank();
 	static const int16_t pcm_a[8] = { 1000, -2000, 3000, -4000,
 		1000, -2000, 3000, -4000 };
@@ -476,14 +476,15 @@ static void test_mix_basics(void)
 
 	bank_ptrs.main = bank + 8;
 	bank_ptrs.percussion = bank + 8 + 128 * 36;
-	check(mix_init(&m, 44100, &bank_ptrs) == 0, "mix: initializes");
+	m = mix_new(44100, &bank_ptrs);
+	check(m != NULL, "mix: initializes");
 
-	check(!mix_sfx_playing(&m, 0), "mix: channels start idle");
-	mix_start_sfx(&m, 0, pcm_a, 8, 127, 128);
-	mix_start_sfx(&m, 1, pcm_b, 4, 127, 128);
-	check(mix_sfx_playing(&m, 0), "mix: a started channel plays");
+	check(!mix_sfx_playing(m, 0), "mix: channels start idle");
+	mix_start_sfx(m, 0, pcm_a, 8, 127, 128);
+	mix_start_sfx(m, 1, pcm_b, 4, 127, 128);
+	check(mix_sfx_playing(m, 0), "mix: a started channel plays");
 
-	mix_render(&m, out, 1);
+	mix_render(m, out, 1);
 	/* vol 127 sep 128: left = (254-128)*127/127 = 126 -> gain
 	 * 126*256/255 = 126, right = 128 -> 128. Both channels sum at
 	 * their left gains (the first samples are both positive). */
@@ -494,42 +495,42 @@ static void test_mix_basics(void)
 
 	/* Hard-panned: sep 0 -> everything left, nothing right.
 	 * Channel 1 is stopped first so only channel 0 sounds. */
-	mix_stop_sfx(&m, 1);
-	mix_start_sfx(&m, 0, pcm_a, 8, 127, 0);
-	mix_render(&m, out, 1);
+	mix_stop_sfx(m, 1);
+	mix_start_sfx(m, 0, pcm_a, 8, 127, 0);
+	mix_render(m, out, 1);
 	check(out[1] == 0 && out[0] != 0,
 		"mix: sep 0 plays fully left");
-	mix_start_sfx(&m, 0, pcm_a, 8, 127, 254);
-	mix_render(&m, out, 1);
+	mix_start_sfx(m, 0, pcm_a, 8, 127, 254);
+	mix_render(m, out, 1);
 	check(out[0] == 0 && out[1] != 0,
 		"mix: sep 254 plays fully right");
 
 	/* Clamping: many copies of a loud sound sum to the rail. */
 	for (int c = 0; c < MIX_SFX_CHANNELS; c++)
-		mix_start_sfx(&m, c, pcm_loud, 4, 127, 128);
-	mix_render(&m, out, 1);
+		mix_start_sfx(m, c, pcm_loud, 4, 127, 128);
+	mix_render(m, out, 1);
 	check(out[0] <= 32767 && out[0] > 30000,
 		"mix: the sum clamps instead of wrapping");
 
 	/* Stopping clears the channel. */
-	mix_stop_sfx(&m, 0);
-	check(!mix_sfx_playing(&m, 0), "mix: stopped channels are idle");
+	mix_stop_sfx(m, 0);
+	check(!mix_sfx_playing(m, 0), "mix: stopped channels are idle");
 
 	/* Music through the mixer: a score plays and then stops. */
 	{
 		struct mus_builder mb = make_note_song(100, 100);
 
-		check(mix_music_load(&m, mb.buf, mb.len) == 0,
+		check(mix_music_load(m, mb.buf, mb.len) == 0,
 			"mix: a MUS score loads through the mixer");
-		mix_music_play(&m, 0);
-		mix_render(&m, big, 4096);
+		mix_music_play(m, 0);
+		mix_render(m, big, 4096);
 		check(mean_square(big, 4096) > 1000.0,
 			"mix: music renders through the mixer");
-		mix_music_stop(&m);
-		check(!mix_music_playing(&m), "mix: stopped music is idle");
+		mix_music_stop(m);
+		check(!mix_music_playing(m), "mix: stopped music is idle");
 	}
 
-	mix_shutdown(&m);
+	mix_free(m);
 	free(bank);
 }
 
@@ -537,7 +538,7 @@ static void test_mix_basics(void)
  * another drives the engine-side calls; nothing stalls.
  */
 struct mix_stress {
-	struct mix *m;
+	mix *m;
 	volatile int stop;
 	volatile long rendered;
 	double max_render_ms;
@@ -571,8 +572,8 @@ static void *render_thread(void *arg)
 static void test_mix_threads(void)
 {
 	struct oplmus_bank bank_ptrs;
-	struct mix m;
-	struct mix_stress s = { &m, 0, 0, 0.0 };
+	mix *m;
+	struct mix_stress s;
 	unsigned char *bank = make_bank();
 	pthread_t th;
 	void *frames;
@@ -583,13 +584,14 @@ static void test_mix_threads(void)
 
 	bank_ptrs.main = bank + 8;
 	bank_ptrs.percussion = bank + 8 + 128 * 36;
-	mix_init(&m, 44100, &bank_ptrs);
+	m = mix_new(44100, &bank_ptrs);
+	s = (struct mix_stress){ m, 0, 0, 0.0 };
 	memset(pcm, 0, sizeof(pcm));
 	for (int i = 0; i < 64; i++)
 		pcm[i] = (int16_t)((i % 8) * 1000 - 3000);
 	mb = make_note_song(100, 100);
-	mix_music_load(&m, mb.buf, mb.len);
-	mix_music_play(&m, 1);
+	mix_music_load(m, mb.buf, mb.len);
+	mix_music_play(m, 1);
 
 	pthread_create(&th, NULL, render_thread, &s);
 	while (s.rendered < 100) {
@@ -601,11 +603,11 @@ static void test_mix_threads(void)
 	for (int i = 0; i < 300; i++) {
 		int c = i % MIX_SFX_CHANNELS;
 
-		mix_start_sfx(&m, c, pcm, 64, 100, 128);
-		mix_params_sfx(&m, c, 120, 64);
-		mix_stop_sfx(&m, c);
+		mix_start_sfx(m, c, pcm, 64, 100, 128);
+		mix_params_sfx(m, c, 120, 64);
+		mix_stop_sfx(m, c);
 		if (i % 50 == 0)
-			mix_music_volume(&m, 100);
+			mix_music_volume(m, 100);
 	}
 	clock_gettime(CLOCK_MONOTONIC, &loop_t1);
 	loop_ms = (double)(loop_t1.tv_sec - loop_t0.tv_sec) * 1000.0 +
@@ -623,7 +625,7 @@ static void test_mix_threads(void)
 		"mix: engine-side calls never stall on the callback");
 	check(s.max_render_ms < 50.0,
 		"mix: no render call overruns its buffer's worth of time");
-	mix_shutdown(&m);
+	mix_free(m);
 	free(bank);
 }
 

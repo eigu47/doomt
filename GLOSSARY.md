@@ -62,3 +62,11 @@ _Avoid_: detection split across steps, re-probing per resize, env-only copies of
 **Video output**:
 The terminal backend's closed video half (deepening ticket 02): callers open it against the terminal's current grid at the decided Mode, hand it one frame at a time (it renders, re-fits the grid on resize, and writes the escape bytes to stdout itself), and close it. The grid, Mode, buffer, capacity, and the one-shot clear-screen state are the module's secret; the pure renderer and the Mode decision remain the test surface.
 _Avoid_: open/refresh/close split, reaching into the frame buffer by hand, test-pattern caller doing its own render/write
+
+**Input parser**:
+The terminal backend's closed input half (deepening ticket 03): an opaque heap handle the caller feeds the terminal's raw key bytes and a time in milliseconds; poll delivers one engine key event per call and a flag answers the Ctrl-C question. The escape state machine, held-key bits, pending-release ring, event queue rings, and their size constants are the module's secret; the layout table (`input_layout_key`) and the key-event struct remain the test surface.
+_Avoid_: caller-sized parser structs, reaching into parser state
+
+**Mixer**:
+The backend's closed audio half (deepening ticket 03): an opaque heap handle opened at a rate (optionally with the GENMIDI bank attached) that the device callback renders through and the engine's sound modules drive — sfx channel start/params/stop, the music controls, render. The mutex and the OPL player state are the module's secret; the GENMIDI bank type reaches the engine sound glue through the player header (`oplmus.h`) directly.
+_Avoid_: locking the mixer's mutex from outside, mixer structs by value, the mixer header pulling in the OPL player

@@ -22,7 +22,7 @@
 
 struct audio_ma_state {
 	ma_device device;
-	struct mix *mix;
+	mix *mixer;
 };
 
 static void audio_callback(ma_device *device, void *out,
@@ -31,13 +31,13 @@ static void audio_callback(ma_device *device, void *out,
 	struct audio_ma_state *st = device->pUserData;
 
 	(void)in;
-	if (st && st->mix)
-		mix_render(st->mix, (int16_t *)out, (int)frames);
+	if (st && st->mixer)
+		mix_render(st->mixer, (int16_t *)out, (int)frames);
 	else
 		memset(out, 0, (size_t)frames * 2 * sizeof(int16_t));
 }
 
-int audio_open(struct audio_device *ad, int rate, struct mix *mix)
+int audio_open(struct audio_device *ad, int rate, mix *mixer)
 {
 	/* DOOMT_NOAUDIO=1 forces the silent path (useful on headless
 	 * machines and in the test suite). */
@@ -52,7 +52,7 @@ int audio_open(struct audio_device *ad, int rate, struct mix *mix)
 
 	if (!st)
 		return 0;
-	st->mix = mix;
+	st->mixer = mixer;
 
 	ma_device_config cfg = ma_device_config_init(ma_device_type_playback);
 

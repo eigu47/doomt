@@ -297,9 +297,11 @@ void backend_video_close(video_output *vo)
  */
 static video_output *screen;
 
-/* The engine's keyboard: raw bytes in, events out. */
-static struct input_parser keys;
-static int keys_open;
+/* The engine's keyboard: raw bytes in, events out. NULL until
+ * DG_Init opens it (the handle doubles as the opened flag — deepening
+ * spec, Ticket 3).
+ */
+static input_parser *keys;
 
 /* Set from the engine's own exit list: menu quit runs I_Quit, which
  * calls every I_AtExit function and returns — the process only ends
@@ -329,8 +331,11 @@ void DG_Init(void)
 		fprintf(stderr, "doomt: could not allocate the frame buffer\n");
 		exit(1);
 	}
-	input_init(&keys);
-	keys_open = 1;
+	keys = input_new();
+	if (!keys) {
+		fprintf(stderr, "doomt: could not allocate the key parser\n");
+		exit(1);
+	}
 	I_AtExit(backend_engine_quit, true);
 }
 
@@ -350,7 +355,7 @@ int DG_GetKey(int *pressed, unsigned char *key)
 	struct input_key_event ev;
 	ssize_t n;
 
-	if (!keys_open)
+	if (!keys)
 		return 0;
 
 	/* Drain the tty buffer fully before deciding anything timed, so
@@ -360,7 +365,7 @@ int DG_GetKey(int *pressed, unsigned char *key)
 		n = term_read_input(buf, sizeof(buf));
 		if (n <= 0)
 			break;
-		input_feed(&keys, buf, (size_t)n, DG_GetTicksMs());
+		input_feed(keys, buf, (size_t)n, DG_GetTicksMs());
 	}
 
 	/* Deliver one event; the engine loops back for the rest (this
@@ -373,11 +378,11 @@ int DG_GetKey(int *pressed, unsigned char *key)
 	 * poll — catches it on the same pass, and once it is set the
 	 * events are swallowed: nothing more is delivered.
 	 */
-	if (input_exit_requested(&keys)) {
+	if (input_exit_requested(keys)) {
 		quit_request(QUIT_CTRL_C);
 		return 0;
 	}
-	if (!input_poll(&keys, DG_GetTicksMs(), &ev))
+	if (!input_poll(keys, DG_GetTicksMs(), &ev))
 		return 0;
 	*pressed = ev.pressed;
 	*key = ev.key;

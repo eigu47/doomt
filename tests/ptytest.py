@@ -26,12 +26,12 @@ import os, pty, sys, time, select, subprocess, struct, shutil, termios, fcntl, t
 BINARY = os.path.join(os.path.dirname(__file__), "..", "doomt")
 COLS, ROWS = 80, 24
 
-# The XTGETTCAP truecolor probe (ticket 07): what doomt sends and what
-# a truecolor terminal answers (RGB=8, bits per channel, hex-encoded;
-# Tc=1, the boolean spelling). A scripted terminal can play that side
-# and doomt must upgrade to half-blocks on `TERM=xterm-256color` alone.
-PROBE_QUERY = b"\033P+q524742;5463\033\\"
-PROBE_REPLY = b"\033P1+r524742=38;5463=31\033\\"
+# The XTGETTCAP probe (tickets 07/08): what doomt sends and what a
+# truecolor terminal answers (RGB=8, bits per channel, hex-encoded;
+# Co=256, the color count; Tc=1, the boolean spelling). A scripted
+# terminal can play that side and doomt must upgrade to half-blocks.
+PROBE_QUERY = b"\033P+q524742;436f;5463\033\\"
+PROBE_REPLY = b"\033P1+r524742=38;436f=323536;5463=31\033\\"
 
 passes = 0
 fails = 0
@@ -290,11 +290,14 @@ def test_ctrl_c_flow(wad):
         g.kill()
 
 def test_probe_detection_flow(wad):
-    """Ticket 07: when the environment stays silent about truecolor
-    (no COLORTERM — tmux's panes, unforwarded SSH), doomt asks the
-    terminal or tmux itself and upgrades on a positive answer."""
+    """Tickets 07/08: the detection ladder. When the environment stays
+    silent about truecolor (no COLORTERM — tmux's panes, unforwarded
+    SSH), doomt steps down the ladder: 256 colors from TERM when it
+    says so, otherwise it asks (XTGETTCAP or tmux) and upgrades on a
+    positive answer."""
     # (a) A terminal that answers XTGETTCAP the way xterm, foot,
-    # kitty, ghostty and wezterm do gets half-blocks.
+    # kitty, ghostty and wezterm do gets truecolor — even from an env
+    # that only claimed the 256 tier.
     home = tempfile.mkdtemp(prefix="doomt-pty-")
     g = Game(data_home=home, doomwaddir=os.path.dirname(wad),
              extra_env={"COLORTERM": ""}, answer_probe=True)
@@ -303,13 +306,15 @@ def test_probe_detection_flow(wad):
         g.send(b"\n", 3.5)
         check(PROBE_QUERY in g.out, "probe: the XTGETTCAP query is sent")
         check(b"38;2;" in g.out,
-            "probe: a truecolor reply upgrades to half-blocks")
+            "probe: a truecolor reply upgrades the 256 tier to half-blocks")
         g.send(b"\003", 2.0)
         check(g.wait_exit(), "probe: exits cleanly after the probe")
     finally:
         g.kill()
 
-    # (b) A terminal that never answers keeps the ASCII fallback.
+    # (b) A 256color TERM lights the middle tier straight from the
+    # environment; the probe still runs once hoping for a truecolor
+    # upgrade, and silence leaves the tier standing.
     home = tempfile.mkdtemp(prefix="doomt-pty-")
     g = Game(data_home=home, doomwaddir=os.path.dirname(wad),
              extra_env={"COLORTERM": ""})
@@ -317,16 +322,35 @@ def test_probe_detection_flow(wad):
         g.pump(1.5)
         g.send(b"\n", 3.5)
         check(PROBE_QUERY in g.out,
-            "silent: the XTGETTCAP query is sent")
+            "256 tier: the probe still asks after a truecolor upgrade")
+        check(b"38;5;" in g.out,
+            "256 tier: palette SGRs render the frame")
         check(b"38;2;" not in g.out,
-            "silent: an unanswered probe keeps the ASCII fallback")
-        check(len(g.out) > 2000, "silent: ASCII frames still render")
+            "256 tier: no truecolor escapes")
         g.send(b"\003", 2.0)
-        check(g.wait_exit(), "silent: exits cleanly after the probe")
+        check(g.wait_exit(), "256 tier: exits cleanly")
     finally:
         g.kill()
 
-    # (c) Inside tmux (TMUX set): no escape query reaches the outer
+    # (c) A terminal with neither truecolor nor a 256color TERM: the
+    # probe is sent, silence keeps the ASCII fallback.
+    home = tempfile.mkdtemp(prefix="doomt-pty-")
+    g = Game(data_home=home, doomwaddir=os.path.dirname(wad),
+             extra_env={"TERM": "vt100", "COLORTERM": ""})
+    try:
+        g.pump(1.5)
+        g.send(b"\n", 3.5)
+        check(PROBE_QUERY in g.out,
+            "ascii: the XTGETTCAP query is sent")
+        check(b"38;5;" not in g.out and b"38;2;" not in g.out,
+            "ascii: an unanswered probe keeps the ASCII fallback")
+        check(len(g.out) > 2000, "ascii: ASCII frames still render")
+        g.send(b"\003", 2.0)
+        check(g.wait_exit(), "ascii: exits cleanly after the probe")
+    finally:
+        g.kill()
+
+    # (d) Inside tmux (TMUX set): no escape query reaches the outer
     # terminal; tmux's own client_termfeatures is the answer.
     stubdir = tempfile.mkdtemp(prefix="doomt-tmuxstub-")
     stub = os.path.join(stubdir, "tmux")

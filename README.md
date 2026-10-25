@@ -65,15 +65,22 @@ doomt --no-music      disable OPL music (sound effects stay on)
 | `DOOMT_TRUECOLOR=1` | force the truecolor half-block render, overriding detection |
 | `DOOMT_ASCII=1`  | force the plain-ASCII render                                         |
 
-Detection is layered: the environment (`COLORTERM`, `TERM`, locale)
-first, then — when that stays silent — doomt asks for itself. Direct
-terminals get an XTGETTCAP capability query (answered by xterm, foot,
-kitty, ghostty, wezterm; this covers SSH, which does not forward
-`COLORTERM` by default). Inside tmux, doomt asks tmux for the outer
-terminal's detected features instead (`tmux display -p
-'#{client_termfeatures}'`, tmux ≥ 3.2). The overrides remain for
-setups the probes cannot see: tmux < 3.2, Apple Terminal, or any other
-misdetection.
+Detection is a three-tier ladder, each step claimed only by what the
+layer below actually advertises:
+
+1. **Truecolor half-blocks** — the environment says truecolor
+   (`COLORTERM`, `TERM`), or the terminal does when asked: doomt sends
+   an XTGETTCAP capability query (answered by xterm, foot, kitty,
+   ghostty, wezterm; this covers SSH, which does not forward
+   `COLORTERM` by default), or inside tmux asks tmux for the outer
+   terminal's detected features (tmux ≥ 3.2).
+2. **256-color half-blocks** — no truecolor, but a `256color` TERM
+   (tmux panes, ssh) or a probe `Co=256` answer: same layout, palette
+   colors. Visible banding in dark gradients, no tmux config needed.
+3. **ASCII** — glyph shading, the last resort.
+
+The overrides remain for setups the probes cannot see: tmux < 3.2,
+Apple Terminal, or any other misdetection.
 
 ## Windows / WSL
 

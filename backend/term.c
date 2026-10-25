@@ -136,11 +136,11 @@ void term_leave(void)
  * at that moment are lost — they are drained too.
  */
 
-/* XTGETTCAP: caps RGB (524742) and Tc (5463), hex-encoded names. RGB
- * is first so xterm's stop-at-first-unknown reply names RGB with a
- * value before echoing Tc without one.
+/* XTGETTCAP: caps RGB (524742), Co (436f) and Tc (5463), hex-encoded
+ * names. RGB before Co before Tc so xterm's stop-at-first-unknown
+ * batch answers both known names before echoing the unknown one.
  */
-#define TERM_QUERY_TRUECOLOR "\033P+q524742;5463\033\\"
+#define TERM_QUERY_TRUECOLOR "\033P+q524742;436f;5463\033\\"
 
 static int64_t term_millis(void)
 {
@@ -150,16 +150,19 @@ static int64_t term_millis(void)
 	return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
 }
 
-int term_query_truecolor(int timeout_ms)
+int term_query_truecolor(int timeout_ms, struct video_probe *out)
 {
 	unsigned char buf[512];
 	struct pollfd pfd;
 	int64_t deadline, drain_deadline;
 	size_t len = 0;
-	int verdict = VIDEO_PROBE_UNKNOWN;
+	int answered = 0;
+
+	out->truecolor = VIDEO_PROBE_UNKNOWN;
+	out->colors256 = VIDEO_PROBE_UNKNOWN;
 
 	if (!raw_active || timeout_ms <= 0)
-		return VIDEO_PROBE_UNKNOWN;
+		return -1;
 
 	pfd.fd = STDIN_FILENO;
 	pfd.events = POLLIN;
@@ -190,14 +193,19 @@ int term_query_truecolor(int timeout_ms)
 			break; /* EOF or error: nothing more will come */
 		}
 		len += (size_t)n;
-		verdict = video_parse_truecolor_reply(buf, len);
-		if (verdict != VIDEO_PROBE_UNKNOWN)
-			break; /* the terminal answered */
+		video_parse_truecolor_reply(buf, len, out);
+		if (out->truecolor == 1 ||
+			(out->truecolor != VIDEO_PROBE_UNKNOWN &&
+			out->colors256 != VIDEO_PROBE_UNKNOWN)) {
+			/* A truecolor yes ends it immediately: no
+			 * further answer can improve the verdict. */
+			answered = 1;
+			break;
+		}
 		if (len == sizeof(buf)) {
 			/* A flood that never forms a reply: stop
 			 * trusting the accumulation.
 			 */
-			verdict = VIDEO_PROBE_UNKNOWN;
 			break;
 		}
 	}
@@ -220,5 +228,5 @@ int term_query_truecolor(int timeout_ms)
 		if (n <= 0)
 			break;
 	}
-	return verdict;
+	return answered ? 0 : -1;
 }

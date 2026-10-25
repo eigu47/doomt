@@ -48,5 +48,9 @@ The terminal extension doomt requests at startup (`CSI >11u`) so keys arrive as 
 _Avoid_: kitty protocol support claims (we only *request* it; unsupported terminals ignore the request)
 
 **Capability probe**:
-When the environment stays silent about truecolor, doomt asks for itself instead of trusting `TERM`/`COLORTERM` (ticket 07): an XTGETTCAP query (`DCS + q RGB;Tc ST`) to direct terminals, or — inside tmux, which eats such queries — one `tmux display -p '#{client_termfeatures}'` call reading tmux's own detection of the outer terminal. Probes only upgrade an env-detected ASCII mode, never downgrade; `DOOMT_TRUECOLOR`/`DOOMT_ASCII` override everything.
+When the environment stays silent about truecolor, doomt asks for itself instead of trusting `TERM`/`COLORTERM` (tickets 07/08): an XTGETTCAP query (`DCS + q RGB;Co;Tc ST`) to direct terminals, or — inside tmux, which eats such queries — one `tmux display -p '#{client_termfeatures}'` call reading tmux's own detection of the outer terminal. Probes only upgrade (truecolor beats the 256 tier), never downgrade; `DOOMT_TRUECOLOR`/`DOOMT_ASCII` override everything.
 _Avoid_: truecolor detection by env vars alone (that is only the floor), passthrough queries (tmux's `allow-passthrough` is off by default)
+
+**256-color tier**:
+The middle render mode (ticket 08): the same half-block layout with xterm-256 palette SGRs (`38;5;n`/`48;5;n`), claimed wherever a `256color` TERM (tmux panes, ssh) or a probe `Co=256` answer already proves 256 colors — no terminal cooperation needed. Quantizes to the 6×6×6 cube (indices 16–231, nearest level per channel); bands in dark gradients; strictly between truecolor and ASCII.
+_Avoid_: 256-color truecolor (that is the palette tier, not 24-bit), fallback (that is ASCII mode)

@@ -137,24 +137,30 @@ static enum video_mode video_env_override(enum video_mode detected)
  * last and can still force either mode.
  */
 
-/* tmux's own verdict on the outer terminal: 1 = RGB known,
- * 0 = features known but no RGB, -1 = cannot tell (no TMUX, no tmux
- * binary, pre-3.2 tmux). *unicode is raised when the client reports
- * UTF-8 (client_utf8), which is what the pane's half-block glyph needs
- * when the locale string inside the pane is empty.
+/* tmux's own verdict on the outer terminal (tmux >= 3.2 probes the
+ * outer terminal at attach and reports the result as features).
+ * *out gets 1/0 per dimension: RGB in the features list claims
+ * truecolor, "256" claims the 256-color tier, and the client's UTF-8
+ * flag (client_utf8) raises *unicode — which is what the pane's
+ * half-block glyph needs when the locale string inside the pane is
+ * empty. Returns 0 when tmux said anything, -1 when it cannot tell
+ * (no TMUX, no tmux binary, pre-3.2 tmux).
  */
-static int tmux_probe_truecolor(int *unicode)
+static int tmux_probe_truecolor(struct video_probe *out, int *unicode)
 {
 	const char *cmd =
 		"tmux display -p '#{client_termfeatures} #{client_utf8}'"
 		" 2>/dev/null";
 	char buf[1024];
 	FILE *f;
-	int truecolor = VIDEO_PROBE_UNKNOWN;
+	int said_anything = 0;
+
+	out->truecolor = VIDEO_PROBE_UNKNOWN;
+	out->colors256 = VIDEO_PROBE_UNKNOWN;
 
 	f = popen(cmd, "r");
 	if (!f)
-		return VIDEO_PROBE_UNKNOWN;
+		return -1;
 	if (fgets(buf, sizeof(buf), f) != NULL) {
 		/* Format: comma-separated features, then the client's
 		 * UTF-8 flag as the final field: "256,RGB,title 1".
@@ -163,14 +169,19 @@ static int tmux_probe_truecolor(int *unicode)
 
 		for (tok = strtok_r(buf, ", \t\r\n", &end); tok;
 			tok = strtok_r(NULL, ", \t\r\n", &end)) {
-			if (strcmp(tok, "RGB") == 0)
-				truecolor = 1;
-			else if (strcmp(tok, "1") == 0)
+			if (strcmp(tok, "RGB") == 0) {
+				out->truecolor = 1;
+				said_anything = 1;
+			} else if (strcmp(tok, "256") == 0) {
+				out->colors256 = 1;
+				said_anything = 1;
+			} else if (strcmp(tok, "1") == 0) {
 				*unicode = 1;
+			}
 		}
 	}
 	(void)pclose(f);
-	return truecolor;
+	return said_anything ? 0 : -1;
 }
 
 /* The layered decision for an opened video output: env detection (or
@@ -181,9 +192,10 @@ static void backend_refine_video_mode(struct video_output *vo)
 {
 	const char *locale;
 	const char *tmux;
-	int unicode, truecolor;
+	struct video_probe probe;
+	int unicode;
 
-	if (vo->mode != VIDEO_MODE_ASCII)
+	if (vo->mode != VIDEO_MODE_ASCII && vo->mode != VIDEO_MODE_256)
 		return; /* the environment already chose half-blocks */
 	if (!isatty(STDIN_FILENO) || !isatty(STDOUT_FILENO))
 		return; /* no terminal to ask */
@@ -193,13 +205,13 @@ static void backend_refine_video_mode(struct video_output *vo)
 	tmux = getenv("TMUX");
 	if (tmux && *tmux) {
 		/* tmux answers for the outer terminal. */
-		truecolor = tmux_probe_truecolor(&unicode);
+		tmux_probe_truecolor(&probe, &unicode);
 	} else {
-		truecolor = term_query_truecolor(TERM_QUERY_TIMEOUT_MS);
+		(void)term_query_truecolor(TERM_QUERY_TIMEOUT_MS, &probe);
 	}
 
 	vo->mode = video_env_override(video_mode_upgrade(vo->mode,
-		truecolor, unicode));
+		&probe, unicode));
 }
 
 int backend_video_open(struct video_output *vo)

@@ -82,8 +82,19 @@ tp_ascii=$(TERM=vt100 LC_ALL=C ./doomt --test-pattern 2>&1); tp_ascii_rc=$?
 check "--test-pattern on a dumb terminal exits 0" test "$tp_ascii_rc" -eq 0
 check_not_match "ascii fallback emits no truecolor sequences" '38;2;' "$tp_ascii"
 check_not_match "ascii fallback emits no unicode half-blocks" '▀' "$tp_ascii"
+check_not_match "ascii fallback emits no palette sequences" '38;5;' "$tp_ascii"
 check_match "ascii fallback emits the glyph ramp" '[.:=*#@]' "$tp_ascii"
 check_match "ascii fallback positions rows" '\[1;1H' "$tp_ascii"
+
+# The 256-color tier (ticket 08): a 256color TERM claims it with no
+# COLORTERM and no probe. (-u TMUX keeps the run hermetic: a real
+# tmux client that reports RGB would honestly upgrade the tier.)
+tp_256=$(env -u TMUX -u COLORTERM COLUMNS=100 LINES=10 \
+  TERM=xterm-256color LANG=C.UTF-8 ./doomt --test-pattern 2>&1)
+check "--test-pattern exits 0 on the 256 tier" test $? -eq 0
+check_not_match "256 tier emits no truecolor sequences" '38;2;' "$tp_256"
+check_match "256 tier emits palette sequences" '38;5;[0-9]+' "$tp_256"
+check_match "256 tier emits the half-block glyph" '▀' "$tp_256"
 
 # The DOOMT_TRUECOLOR/DOOMT_ASCII overrides force the mode regardless of
 # what the environment says (tmux drops COLORTERM in panes).

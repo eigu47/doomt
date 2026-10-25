@@ -45,13 +45,19 @@ static void test_mode_detection(void)
 			== VIDEO_MODE_HALFBLOCK,
 		"kitty's truecolor and UTF-8 locale select half-block mode");
 
-	/* Missing one capability → ASCII fallback. */
+	/* Missing truecolor → the ladder steps down (ticket 08). */
 	check(video_detect_mode("xterm-256color", NULL, "en_US.UTF-8")
-			== VIDEO_MODE_ASCII,
-		"no COLORTERM falls back to ASCII mode");
+			== VIDEO_MODE_256,
+		"no COLORTERM but a 256color TERM takes the 256 tier");
+	check(video_detect_mode("tmux-256color", NULL, "en_US.UTF-8")
+			== VIDEO_MODE_256,
+		"a tmux-256color pane takes the 256 tier");
 	check(video_detect_mode("xterm-256color", "truecolor", "C")
 			== VIDEO_MODE_ASCII,
 		"non-UTF-8 locale falls back to ASCII mode");
+	check(video_detect_mode("xterm-ghostty", NULL, "en_US.UTF-8")
+			== VIDEO_MODE_ASCII,
+		"a TERM that names neither color depth falls back to ASCII");
 	check(video_detect_mode("linux", NULL, "en_US.UTF-8")
 			== VIDEO_MODE_ASCII,
 		"the plain Linux console falls back to ASCII mode");
@@ -80,83 +86,139 @@ static void test_locale_unicode(void)
 }
 
 /* video_parse_truecolor_reply: the XTGETTCAP reply, in every shape
- * terminals send it, says yes / no / not-an-answer.
+ * terminals send it, fills each dimension with yes / no / not-an-answer.
  */
-static int parse_probe_reply(const char *s)
+static struct video_probe parse_probe_reply(const char *s)
 {
-	return video_parse_truecolor_reply((const unsigned char *)s,
-		strlen(s));
+	struct video_probe p = VIDEO_PROBE_INIT;
+
+	video_parse_truecolor_reply((const unsigned char *)s, strlen(s), &p);
+	return p;
 }
 
 static void test_probe_reply_parsing(void)
 {
-	/* xterm batches all names into one reply: RGB=8 (hex "38"),
-	 * then the unknown Tc echoed without a value. */
-	check(parse_probe_reply("\033P1+r524742=38;5463\033\\") == 1,
-		"xterm's batched RGB=8 reply says truecolor");
+	struct video_probe p;
+
+	/* xterm batches all names into one reply — with the query
+	 * ordered RGB;Co;Tc, the known RGB=8 (hex "38") and Co=256 (hex
+	 * "323536") are answered before the unknown Tc is echoed. */
+	p = parse_probe_reply("\033P1+r524742=38;436f=323536;5463\033\\");
+	check(p.truecolor == 1 && p.colors256 == 1,
+		"xterm's batched RGB=8 + Co=256 reply claims both tiers");
 
 	/* kitty and foot answer one reply per name. */
-	check(parse_probe_reply("\033P1+r524742=38\033\\"
-			"\033P1+r5463=31\033\\") == 1,
-		"separate RGB and Tc replies say truecolor");
-	check(parse_probe_reply("\033P1+r5463=31\033\\") == 1,
+	p = parse_probe_reply("\033P1+r524742=38\033\\"
+			"\033P1+r436f=323536\033\\"
+			"\033P0+r5463\033\\");
+	check(p.truecolor == 1 && p.colors256 == 1,
+		"per-name replies: RGB=8 wins, an unknown Tc cannot clobber it");
+	p = parse_probe_reply("\033P1+r5463=31\033\\");
+	check(p.truecolor == 1 && p.colors256 == VIDEO_PROBE_UNKNOWN,
 		"a lone Tc=1 reply says truecolor");
+	p = parse_probe_reply("\033P1+r436f=323536\033\\");
+	check(p.truecolor == VIDEO_PROBE_UNKNOWN && p.colors256 == 1,
+		"a lone Co=256 reply claims the 256 tier");
 
 	/* Boolean spelling: a known name without a value (foot). */
-	check(parse_probe_reply("\033P1+r524742\033\\") == 1,
+	p = parse_probe_reply("\033P1+r524742\033\\");
+	check(p.truecolor == 1,
 		"a valueless RGB reply says truecolor");
 
 	/* The terminal answered, and said no. */
-	check(parse_probe_reply("\033P0+r524742\033\\") == 0,
+	p = parse_probe_reply("\033P0+r524742\033\\");
+	check(p.truecolor == 0,
 		"an unknown-RGB reply answers no");
-	check(parse_probe_reply("\033P1+r524742=30\033\\") == 0,
+	p = parse_probe_reply("\033P1+r524742=30\033\\");
+	check(p.truecolor == 0 && p.colors256 == VIDEO_PROBE_UNKNOWN,
 		"an RGB=0 reply answers no");
-	check(parse_probe_reply("\033P1+r436f=323536\033\\") == 0,
-		"a reply about another cap answers no");
+	p = parse_probe_reply("\033P1+r436f=38\033\\");
+	check(p.colors256 == 0,
+		"a Co=8 (8 colors) reply answers no for the tier");
 
 	/* Not an answer at all. */
-	check(parse_probe_reply("") == VIDEO_PROBE_UNKNOWN,
+	p = parse_probe_reply("");
+	check(p.truecolor == VIDEO_PROBE_UNKNOWN &&
+		p.colors256 == VIDEO_PROBE_UNKNOWN,
 		"no bytes are no answer");
-	check(parse_probe_reply("some gameplay bytes") == VIDEO_PROBE_UNKNOWN,
+	p = parse_probe_reply("some gameplay bytes");
+	check(p.truecolor == VIDEO_PROBE_UNKNOWN &&
+		p.colors256 == VIDEO_PROBE_UNKNOWN,
 		"non-DCS bytes are no answer");
-	check(parse_probe_reply("\033P1+r524742=38") == VIDEO_PROBE_UNKNOWN,
+	p = parse_probe_reply("\033P1+r524742=38");
+	check(p.truecolor == VIDEO_PROBE_UNKNOWN,
 		"an unterminated reply is not parsed yet");
 
 	/* A reply split across two reads parses once joined. */
-	check(parse_probe_reply("\033P1+r52") == VIDEO_PROBE_UNKNOWN,
+	p = parse_probe_reply("\033P1+r52");
+	check(p.truecolor == VIDEO_PROBE_UNKNOWN,
 		"a split reply is no answer until it completes");
 	char joined[64];
 
 	strcpy(joined, "\033P1+r52");
 	strcat(joined, "4742=38\033\\");
-	check(parse_probe_reply(joined) == 1,
+	p = parse_probe_reply(joined);
+	check(p.truecolor == 1,
 		"the joined split reply says truecolor");
 
 	/* Other replies may share the stream (a cursor report ahead of
 	 * the answer): the DCS reply is still found.
 	 */
-	check(parse_probe_reply("\033[1;1R\033P1+r524742=38\033\\") == 1,
+	p = parse_probe_reply("\033[1;1R\033P1+r524742=38\033\\");
+	check(p.truecolor == 1,
 		"the DCS reply is found among other reply bytes");
 }
 
-/* video_mode_upgrade: probes lift an env-detected ASCII mode to
- * half-blocks, and only on a yes to both halves.
+/* video_256_index: nearest level of the 6x6x6 cube per channel. */
+static void test_256_index(void)
+{
+	check(video_256_index(0xff000000) == 16,
+		"cube black is index 16");
+	check(video_256_index(0xffffffff) == 231,
+		"cube white is index 231");
+	check(video_256_index(0xff112233) == 17,
+		"a near-black blue maps onto the cube's blue axis");
+	check(video_256_index(0xff778899) == 102,
+		"a mid slate gray lands in the cube's middle");
+	check(video_256_index(0xff445566) == 59,
+		"a dark gray-blue maps to level-1 everywhere");
+	check(video_256_index(0xffaabbcc) == 146,
+		"a light gray-blue maps high with a blue bias");
+}
+
+/* video_mode_upgrade: probes lift a mode up the ladder, and only on a
+ * yes to the dimension they claim.
  */
 static void test_mode_upgrade(void)
 {
-	check(video_mode_upgrade(VIDEO_MODE_ASCII, 1, 1)
+	struct video_probe yes_truecolor = { 1, 1 };
+	struct video_probe yes_256 = { VIDEO_PROBE_UNKNOWN, 1 };
+	struct video_probe no = { 0, 0 };
+
+	check(video_mode_upgrade(VIDEO_MODE_ASCII, &yes_truecolor, 1)
 			== VIDEO_MODE_HALFBLOCK,
-		"a yes probe upgrades ASCII to half-blocks");
-	check(video_mode_upgrade(VIDEO_MODE_ASCII, 1, 0)
+		"a truecolor probe upgrades ASCII to half-blocks");
+	check(video_mode_upgrade(VIDEO_MODE_ASCII, &yes_256, 1)
+			== VIDEO_MODE_256,
+		"a Co=256 probe upgrades ASCII to the 256 tier");
+	check(video_mode_upgrade(VIDEO_MODE_256, &yes_256, 1)
+			== VIDEO_MODE_256,
+		"the tier cannot claim itself again");
+	check(video_mode_upgrade(VIDEO_MODE_256, &yes_truecolor, 1)
+			== VIDEO_MODE_HALFBLOCK,
+		"a truecolor probe upgrades the 256 tier to half-blocks");
+	check(video_mode_upgrade(VIDEO_MODE_ASCII, &yes_truecolor, 0)
 			== VIDEO_MODE_ASCII,
 		"a yes probe cannot beat a non-Unicode locale");
-	check(video_mode_upgrade(VIDEO_MODE_ASCII, 0, 1)
+	check(video_mode_upgrade(VIDEO_MODE_ASCII, &no, 1)
 			== VIDEO_MODE_ASCII,
 		"an answered-no probe keeps ASCII");
-	check(video_mode_upgrade(VIDEO_MODE_ASCII, VIDEO_PROBE_UNKNOWN, 1)
+	struct video_probe unknown = VIDEO_PROBE_INIT;
+
+	check(video_mode_upgrade(VIDEO_MODE_ASCII, &unknown, 1)
 			== VIDEO_MODE_ASCII,
 		"an unknown probe keeps ASCII");
-	check(video_mode_upgrade(VIDEO_MODE_HALFBLOCK, 0, 0)
+	check(video_mode_upgrade(VIDEO_MODE_HALFBLOCK, &no, 0)
 			== VIDEO_MODE_HALFBLOCK,
 		"probes never downgrade half-blocks");
 }
@@ -196,6 +258,40 @@ static void test_halfblock_exact_bytes(void)
 	check(memcmp(buf, want, strlen(want)) == 0,
 		"half-block frame bytes match the contract");
 	check(buf[n] == '\0', "half-block frame output is NUL-terminated");
+}
+
+/* The 256 tier: the same half-block layout and letterbox, with
+ * palette SGRs (38;5/48;5) instead of 24-bit ones.
+ */
+static void test_256_exact_bytes(void)
+{
+	static const pixel_t src[4] = {
+		0xff112233, 0xff445566, /* top row */
+		0xff778899, 0xffaabbcc, /* bottom row */
+	};
+	struct video_grid grid = { 4, 2, 200 };
+	char buf[64 * 1024];
+
+	size_t n = video_render(VIDEO_MODE_256, &grid,
+		src, 2, 2, buf, sizeof buf);
+
+	/* Same placement as the truecolor test (x=1, y=0, 2x1 cells);
+	 * the indices are the video_256_index results the palette test
+	 * pins above.
+	 */
+	const char *want =
+		"\x1b[1;1H"
+		"\x1b[m "
+		"\x1b[38;5;17;48;5;102m▀"
+		"\x1b[38;5;59;48;5;146m▀"
+		"\x1b[m "
+		"\x1b[2;1H"
+		"\x1b[m \x1b[m \x1b[m \x1b[m "
+		"\x1b[m";
+
+	check(n == strlen(want), "256-tier frame length matches the contract");
+	check(memcmp(buf, want, strlen(want)) == 0,
+		"256-tier frame bytes match the contract");
 }
 
 /* The ASCII fallback: no color escapes at all, one luminance glyph per
@@ -303,6 +399,9 @@ static void test_capacity(void)
 	check(video_render(VIDEO_MODE_ASCII, &grid, src, 640, 400,
 			buf, cap) > 0,
 		"a capacity-sized buffer never truncates an ascii frame");
+	check(video_render(VIDEO_MODE_256, &grid, src, 640, 400,
+			buf, cap) > 0,
+		"a capacity-sized buffer never truncates a 256-tier frame");
 	free(buf);
 }
 
@@ -349,8 +448,10 @@ int main(void)
 	test_mode_detection();
 	test_locale_unicode();
 	test_probe_reply_parsing();
+	test_256_index();
 	test_mode_upgrade();
 	test_halfblock_exact_bytes();
+	test_256_exact_bytes();
 	test_ascii_exact_bytes();
 	test_place();
 	test_cell_aspect();

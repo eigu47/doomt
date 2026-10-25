@@ -17,6 +17,8 @@
 #include <sys/types.h>
 #include <stddef.h>
 
+#include "video.h" /* struct video_probe: the probe answers */
+
 /* Milliseconds to wait for an XTGETTCAP reply before giving up. Short
  * enough not to be noticed (it runs while the engine is starting up),
  * long enough to survive modest ssh latency.
@@ -56,16 +58,18 @@ void term_request_exit(void);
 /* Non-zero once an exit has been requested. */
 int term_exit_requested(void);
 
-/* Ask the terminal whether it does 24-bit direct color: send an
- * XTGETTCAP query for the RGB and Tc terminfo caps (ticket 07) and wait
- * up to timeout_ms for the reply, reading only during that window so
- * nothing leaks into the input parser. Requires raw mode (term_enter);
- * without it, and whenever nothing answers within the window, the
- * answer is "unknown".
+/* Ask the terminal what it can draw (tickets 07/08): send an
+ * XTGETTCAP query for the RGB, Tc and Co terminfo caps and wait up to
+ * timeout_ms for the reply, reading only during that window so nothing
+ * leaks into the input parser. Requires raw mode (term_enter); without
+ * it, and whenever nothing answers within the window, the answers
+ * stay "unknown".
  *
- * Returns 1 (answered yes), 0 (answered no), -1 (no answer). This is
- * the impure half of the probe; the reply parsing is pure (video.c).
+ * Fills *out with one VIDEO_PROBE_UNKNOWN/0/1 verdict per dimension;
+ * returns 0 when at least one dimension was answered, -1 when nothing
+ * was. This is the impure half of the probe; the reply parsing is
+ * pure (video.c).
  */
-int term_query_truecolor(int timeout_ms);
+int term_query_truecolor(int timeout_ms, struct video_probe *out);
 
 #endif /* DOOMT_TERM_H */

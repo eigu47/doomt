@@ -4,7 +4,7 @@
 
 **Blocked by:** 02 (closed video output) — edits the same backend glue files; must land after it. The two halves (input, mixer) are independent of each other and can be done in either order inside the ticket.
 
-**Status:** ready-for-agent
+**Status:** claimed
 
 - [ ] The input parser is an opaque heap handle: new/free plus the existing five public functions (feed, poll, exit-requested, layout key); parser state and its size constants are private.
 - [ ] One internal dispatch helper replaces the three verbatim copies of the typed-event dispatch inside the parser.

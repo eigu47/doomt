@@ -10,7 +10,11 @@
  * on how a pixel reads.
  *
  * Capability detection is likewise pure: a function of the terminal's
- * environment strings, so it can be contract-tested without a terminal.
+ * environment strings, plus pure parsing of the terminal's reply to an
+ * XTGETTCAP truecolor query (ticket 07) — so the fallback decision is
+ * contract-tested without a terminal. The impure side (sending the
+ * query, waiting for the reply) lives in term.c; the combined decision
+ * in backend.c.
  */
 
 #ifndef DOOMT_VIDEO_H
@@ -84,5 +88,38 @@ size_t video_render(enum video_mode mode, const struct video_grid *grid,
  */
 enum video_mode video_detect_mode(const char *term, const char *colorterm,
 	const char *locale);
+
+/* Probe results, one step beyond the environment (ticket 07). The
+ * environment can lie about truecolor — tmux drops COLORTERM in panes,
+ * ssh does not forward it by default — so the layered decision asks
+ * the terminal itself and lets a positive answer upgrade the mode.
+ * Probe answers use three states: -1 unknown (nothing answered), 0
+ * answered-no, 1 answered-yes.
+ */
+#define VIDEO_PROBE_UNKNOWN (-1)
+
+/* A locale's Unicode-ness (1/0): the half-block glyph needs UTF-8. */
+int video_locale_unicode(const char *locale);
+
+/* Parse the raw reply bytes a terminal sent to the XTGETTCAP truecolor
+ * query (RGB and Tc, ticket 07): 1 when any answer says direct color
+ * (xterm's batched reply, one reply per name as kitty and foot send,
+ * boolean spelling without a value), 0 when the terminal answered and
+ * said no, VIDEO_PROBE_UNKNOWN when the buffer holds no complete reply
+ * (a query split across reads is simply not parsed yet).
+ *
+ * Replies must be complete (ESC \ terminated): the caller accumulates
+ * bytes and re-parses until it gets 0 or 1 or times out.
+ */
+int video_parse_truecolor_reply(const unsigned char *buf, size_t n);
+
+/* The combined decision: env detection first (floor), then probe
+ * answers (ceiling). Probes only ever upgrade ASCII to half-block —
+ * never downgrade a mode the environment already proved — and only
+ * with a positive truecolor answer AND a positive Unicode signal,
+ * since the half-block glyph needs both.
+ */
+enum video_mode video_mode_upgrade(enum video_mode mode,
+	int truecolor_probe, int unicode_probe);
 
 #endif /* DOOMT_VIDEO_H */

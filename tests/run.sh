@@ -85,6 +85,13 @@ check_not_match "ascii fallback emits no unicode half-blocks" '▀' "$tp_ascii"
 check_match "ascii fallback emits the glyph ramp" '[.:=*#@]' "$tp_ascii"
 check_match "ascii fallback positions rows" '\[1;1H' "$tp_ascii"
 
+# The DOOMT_TRUECOLOR/DOOMT_ASCII overrides force the mode regardless of
+# what the environment says (tmux drops COLORTERM in panes).
+tp_force=$(TERM=vt100 LC_ALL=C DOOMT_TRUECOLOR=1 ./doomt --test-pattern 2>&1)
+check_match "DOOMT_TRUECOLOR=1 forces the truecolor render" '38;2;255;0;0' "$tp_force"
+tp_noforce=$(TERM=vt100 LC_ALL=C DOOMT_ASCII=1 ./doomt --test-pattern 2>&1)
+check_match "DOOMT_ASCII=1 forces the plain-ASCII render" '[.:=*#@]' "$tp_noforce"
+
 # --- Fail-fast paths ---------------------------------------------------------
 
 # No compiler on PATH -> clear message, nonzero exit.  A mostly-empty PATH

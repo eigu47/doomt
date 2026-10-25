@@ -31,11 +31,172 @@ enum video_mode video_detect_mode(const char *term, const char *colorterm,
 		|| contains_ci(term, "truecolor")
 		|| contains_ci(term, "direct")
 		|| contains_ci(term, "kitty");
-	int unicode = contains_ci(locale, "utf-8")
-		|| contains_ci(locale, "utf8");
 
-	return (truecolor && unicode) ? VIDEO_MODE_HALFBLOCK
-				      : VIDEO_MODE_ASCII;
+	return (truecolor && video_locale_unicode(locale))
+		? VIDEO_MODE_HALFBLOCK : VIDEO_MODE_ASCII;
+}
+
+int video_locale_unicode(const char *locale)
+{
+	return contains_ci(locale, "utf-8") || contains_ci(locale, "utf8");
+}
+
+/* --- Probe replies (ticket 07) ------------------------------------------------
+ *
+ * The XTGETTCAP answer for a name arrives as a complete DCS reply:
+ *
+ *   \033P 1 + r <name>=<value> [ ; ... ] \033\\    known (status 1)
+ *   \033P 0 + r <name> [ ; ... ] \033\\            unknown (status 0)
+ *
+ * Names and values are uppercase hex-encoded ASCII; RGB is the XTGETTCAP
+ * spelling of direct color (xterm, foot, ghostty answer the bits per
+ * channel, "8"), Tc is the tmux-convention boolean. Terminals differ in
+ * reply shape — xterm batches all names into one reply (and stops at the
+ * first unknown), kitty and foot answer one reply per name — so every
+ * complete reply in the buffer is parsed by name, never by position.
+ *
+ * RGB is queried before Tc for a reason: xterm echoes an unknown name
+ * without a value, which a valueless parse reads as a boolean yes —
+ * harmless only when the RGB answer that precedes it already said yes.
+ */
+
+static int hexval(unsigned char c)
+{
+	if (c >= '0' && c <= '9')
+		return c - '0';
+	if (c >= 'a' && c <= 'f')
+		return c - 'a' + 10;
+	if (c >= 'A' && c <= 'F')
+		return c - 'A' + 10;
+	return -1;
+}
+
+/* Hex-decode in place, up to cap bytes; the decoded length is returned,
+ * -1 when the run is not valid hex (odd length or a stray character).
+ */
+static int hex_decode(const unsigned char *src, size_t n,
+	unsigned char *dst, size_t cap)
+{
+	size_t i, o;
+
+	if (n % 2 != 0 || n / 2 > cap)
+		return -1;
+	for (i = 0, o = 0; i < n; i += 2, o++) {
+		int hi = hexval(src[i]), lo = hexval(src[i + 1]);
+
+		if (hi < 0 || lo < 0)
+			return -1;
+		dst[o] = (unsigned char)(hi << 4 | lo);
+	}
+	return (int)(n / 2);
+}
+
+/* One complete DCS +r reply: does it (by name) claim direct color?
+ * Returns 1 yes / 0 no, or -1 when the reply is malformed (treated as
+ * noise rather than an answer).
+ *
+ * Status 0 answers "unknown name": xterm echoes the requested names
+ * without values, so a valueless pair only means a boolean yes when
+ * the status says the name was known (1).
+ */
+static int parse_reply_truecolor(int status, const unsigned char *p,
+	size_t n)
+{
+	/* Pairs: hexname[=hexvalue], ';'-separated, inside one reply. */
+	unsigned char name[16];
+	unsigned char value[32];
+	size_t i = 0;
+	int answered_no = 0;
+
+	while (i < n) {
+		size_t name_start = i, value_start, name_len, value_len;
+
+		while (i < n && p[i] != '=' && p[i] != ';')
+			i++;
+		name_len = i - name_start;
+		int decoded_len = hex_decode(p + name_start, name_len,
+			name, sizeof(name));
+		if (decoded_len > 0) {
+			int yes = -1;
+
+			if (i < n && p[i] == '=') {
+				value_start = ++i;
+				while (i < n && p[i] != ';')
+					i++;
+				value_len = hex_decode(p + value_start,
+					i - value_start, value, sizeof(value));
+				/* A valueless-known name decodes to
+				 * "": foot answers boolean caps that
+				 * way; RGB=0 is a real zero.
+				 */
+				if (value_len > 0)
+					yes = value_len != 1 ||
+						value[0] != '0';
+				else if (value_len == 0)
+					yes = 1; /* boolean spelling */
+				else
+					yes = -1; /* stray hex: noise */
+			} else if (status == '1') {
+				yes = 1; /* name echoed without a value */
+			}
+			int rgb = decoded_len == 3 &&
+				memcmp(name, "RGB", 3) == 0;
+			int tc = decoded_len == 2 &&
+				memcmp(name, "Tc", 2) == 0;
+
+			if ((rgb || tc) && yes >= 0) {
+				if (yes)
+					return 1;
+				answered_no = 1;
+			}
+		}
+		if (i < n && p[i] == ';')
+			i++;
+	}
+	return answered_no ? 0 : -1;
+}
+
+int video_parse_truecolor_reply(const unsigned char *buf, size_t n)
+{
+	size_t i;
+	int any_reply = 0;
+
+	for (i = 0; i + 5 <= n; i++) {
+		size_t p, end;
+
+		/* A complete reply starts ESC P <status> + r ... */
+		if (buf[i] != 0x1b || buf[i + 1] != 'P')
+			continue;
+		if (buf[i + 2] != '0' && buf[i + 2] != '1')
+			continue;
+		if (buf[i + 3] != '+' || buf[i + 4] != 'r')
+			continue;
+		/* Find the reply's ST terminator; keep an unterminated
+		 * tail out of the parse (the next read completes it).
+		 */
+		p = i + 5;
+		for (end = p; end + 1 < n; end++)
+			if (buf[end] == 0x1b && buf[end + 1] == '\\')
+				break;
+		if (end + 1 >= n)
+			continue; /* still in flight */
+
+		if (parse_reply_truecolor(buf[i + 2], buf + p, end - p) == 1)
+			return 1;
+		any_reply = 1;
+		i = end + 1;
+	}
+	return any_reply ? 0 : VIDEO_PROBE_UNKNOWN;
+}
+
+enum video_mode video_mode_upgrade(enum video_mode mode,
+	int truecolor_probe, int unicode_probe)
+{
+	if (mode != VIDEO_MODE_ASCII)
+		return mode; /* probes only ever upgrade */
+	if (truecolor_probe > 0 && unicode_probe > 0)
+		return VIDEO_MODE_HALFBLOCK;
+	return mode;
 }
 
 /* The source is always displayed at Doom's 4:3: the game is 320x200

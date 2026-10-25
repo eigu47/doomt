@@ -17,6 +17,17 @@
 #include <sys/types.h>
 #include <stddef.h>
 
+/* Milliseconds to wait for an XTGETTCAP reply before giving up. Short
+ * enough not to be noticed (it runs while the engine is starting up),
+ * long enough to survive modest ssh latency.
+ */
+#define TERM_QUERY_TIMEOUT_MS 500
+
+/* After the timeout, a reply may already be in flight (slow ssh); a
+ * short drain window catches replies arriving just past the deadline.
+ */
+#define TERM_DRAIN_MS 50
+
 /* Enter game mode: raw termios on stdin (non-blocking reads), hidden
  * cursor, alternate screen buffer, kitty keyboard protocol requested.
  *
@@ -42,7 +53,19 @@ ssize_t term_read_input(unsigned char *buf, size_t cap);
  */
 void term_request_exit(void);
 
-/* Nonzero once an exit has been requested. */
+/* Non-zero once an exit has been requested. */
 int term_exit_requested(void);
+
+/* Ask the terminal whether it does 24-bit direct color: send an
+ * XTGETTCAP query for the RGB and Tc terminfo caps (ticket 07) and wait
+ * up to timeout_ms for the reply, reading only during that window so
+ * nothing leaks into the input parser. Requires raw mode (term_enter);
+ * without it, and whenever nothing answers within the window, the
+ * answer is "unknown".
+ *
+ * Returns 1 (answered yes), 0 (answered no), -1 (no answer). This is
+ * the impure half of the probe; the reply parsing is pure (video.c).
+ */
+int term_query_truecolor(int timeout_ms);
 
 #endif /* DOOMT_TERM_H */

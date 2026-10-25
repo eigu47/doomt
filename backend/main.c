@@ -59,7 +59,11 @@ static void print_usage(FILE *out)
 	fprintf(out, "  Any other arguments are passed straight to the Doom engine.\n");
 	fprintf(out, "\n");
 	fprintf(out, "Environment:\n");
-	fprintf(out, "  DOOMT_NOAUDIO=1  run without an audio device (silent)\n");
+	fprintf(out, "  DOOMT_NOAUDIO=1    run without an audio device (silent)\n");
+	fprintf(out, "  DOOMT_TRUECOLOR=1  force the truecolor half-block render\n");
+	fprintf(out, "                     (override the detection when it cannot\n");
+	fprintf(out, "                     see your terminal — old tmux, for example)\n");
+	fprintf(out, "  DOOMT_ASCII=1      force the plain-ASCII render\n");
 }
 
 /* The test-pattern demo: paint a synthetic framebuffer (the engine is

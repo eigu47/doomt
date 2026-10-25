@@ -22,3 +22,14 @@
 - DG_DrawFrame is now wired: renders `DG_ScreenBuffer` to stdout through the same renderer, re-probing the terminal's size and mode every frame (`backend_video_refresh`), so a resize re-fits the picture on the next frame (spec stories 15–16).
 - Review fixes folded in: capacity upper bound raised to the true worst case (all-white frame, 40 B/cell) with an all-white contract test; pty cell aspect corrected to per-cell math; the CLI and DG layer share one `video_output` state (probe + mode + sized buffer) instead of duplicated startup code; dead sample-clamps removed; `run.sh` gained a `check_not_match` helper.
 - Performance: 100 full frames of 640x400 → 80x24 in ~85ms (~0.9ms/frame), far inside the 20fps+ budget.
+- Follow-up (user report, colors missing in tmux): the detection only
+  trusts what the environment says, and tmux drops `COLORTERM` in panes,
+  so a truecolor setup over tmux/SSH mis-detects as ASCII. Added
+  `DOOMT_TRUECOLOR=1` / `DOOMT_ASCII=1` overrides in `backend.c`
+  (documented in `--help` and the README; `run.sh` pins both), keeping
+  the detection itself unchanged.
+- Superseded (2026-10-25): ticket 07 replaces the override-as-answer
+  with layered detection — the terminal is asked for itself
+  (XTGETTCAP) or, inside tmux, tmux is asked what the outer terminal
+  reported (`client_termfeatures`). The overrides remain as the last
+  word, not the fix.

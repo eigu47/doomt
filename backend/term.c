@@ -17,11 +17,17 @@
 
 #include "term.h"
 
+#include <errno.h>
+#include <poll.h>
 #include <signal.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/types.h>
+#include <time.h>
 #include <termios.h>
 #include <unistd.h>
+
+#include "video.h" /* the reply parser (pure half of the probe) */
 
 static struct termios saved_tio;
 static int raw_active;
@@ -118,4 +124,101 @@ void term_leave(void)
 	term_puts("\033[?1049l");
 	(void)tcsetattr(STDIN_FILENO, TCSANOW, &saved_tio);
 	raw_active = 0;
+}
+
+/* --- The truecolor probe -------------------------------------------------------
+ *
+ * Sent once at DG_Init (ticket 07), after term_enter has the tty in
+ * raw mode and on the alternate screen: any terminal that cannot parse
+ * the query (Apple Terminal, PuTTY) splats raw bytes instead of
+ * answering, and those are wiped by the first frame's clear. The
+ * window closes within TERM_QUERY_TIMEOUT_MS, so no keystrokes typed
+ * at that moment are lost — they are drained too.
+ */
+
+/* XTGETTCAP: caps RGB (524742) and Tc (5463), hex-encoded names. RGB
+ * is first so xterm's stop-at-first-unknown reply names RGB with a
+ * value before echoing Tc without one.
+ */
+#define TERM_QUERY_TRUECOLOR "\033P+q524742;5463\033\\"
+
+static int64_t term_millis(void)
+{
+	struct timespec ts;
+
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+int term_query_truecolor(int timeout_ms)
+{
+	unsigned char buf[512];
+	struct pollfd pfd;
+	int64_t deadline, drain_deadline;
+	size_t len = 0;
+	int verdict = VIDEO_PROBE_UNKNOWN;
+
+	if (!raw_active || timeout_ms <= 0)
+		return VIDEO_PROBE_UNKNOWN;
+
+	pfd.fd = STDIN_FILENO;
+	pfd.events = POLLIN;
+	pfd.revents = 0;
+
+	term_puts(TERM_QUERY_TRUECOLOR);
+
+	deadline = term_millis() + timeout_ms;
+	for (;;) {
+		int64_t now = term_millis();
+		ssize_t n;
+		int r;
+
+		if (now >= deadline)
+			break;
+		r = poll(&pfd, 1, (int)(deadline - now));
+		if (r < 0) {
+			if (errno == EINTR)
+				continue;
+			break;
+		}
+		if (r == 0)
+			break; /* the window closed with no answer */
+		n = read(STDIN_FILENO, buf + len, sizeof(buf) - len);
+		if (n <= 0) {
+			if (n < 0 && errno == EINTR)
+				continue;
+			break; /* EOF or error: nothing more will come */
+		}
+		len += (size_t)n;
+		verdict = video_parse_truecolor_reply(buf, len);
+		if (verdict != VIDEO_PROBE_UNKNOWN)
+			break; /* the terminal answered */
+		if (len == sizeof(buf)) {
+			/* A flood that never forms a reply: stop
+			 * trusting the accumulation.
+			 */
+			verdict = VIDEO_PROBE_UNKNOWN;
+			break;
+		}
+	}
+
+	/* Settle: stragglers (a second reply, or the first one from a
+	 * slow link) land just past the deadline; drain without
+	 * re-parsing so they cannot leak into the input parser.
+	 */
+	drain_deadline = term_millis() + TERM_DRAIN_MS;
+	for (;;) {
+		ssize_t n;
+		int r;
+
+		if (term_millis() >= drain_deadline)
+			break;
+		r = poll(&pfd, 1, TERM_DRAIN_MS);
+		if (r <= 0)
+			break;
+		n = read(STDIN_FILENO, buf, sizeof(buf));
+		if (n <= 0)
+			break;
+	}
+	return verdict;
 }

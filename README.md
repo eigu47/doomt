@@ -62,6 +62,18 @@ doomt --no-music      disable OPL music (sound effects stay on)
 | ---------------- | -------------------------------------------------------------------- |
 | `DOOMWADDIR`     | point at your own WAD collection (full game, mods); wins over the auto-downloaded shareware WAD |
 | `DOOMT_NOAUDIO=1`| force silent mode (headless servers, SSH without audio)              |
+| `DOOMT_TRUECOLOR=1` | force the truecolor half-block render, overriding detection |
+| `DOOMT_ASCII=1`  | force the plain-ASCII render                                         |
+
+Detection is layered: the environment (`COLORTERM`, `TERM`, locale)
+first, then — when that stays silent — doomt asks for itself. Direct
+terminals get an XTGETTCAP capability query (answered by xterm, foot,
+kitty, ghostty, wezterm; this covers SSH, which does not forward
+`COLORTERM` by default). Inside tmux, doomt asks tmux for the outer
+terminal's detected features instead (`tmux display -p
+'#{client_termfeatures}'`, tmux ≥ 3.2). The overrides remain for
+setups the probes cannot see: tmux < 3.2, Apple Terminal, or any other
+misdetection.
 
 ## Windows / WSL
 

@@ -35,6 +35,7 @@
 #include <sys/ioctl.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -97,11 +98,115 @@ static const char *locale_from_env(void)
 	return getenv("LANG");
 }
 
+/* DOOMT_TRUECOLOR=1 / DOOMT_ASCII=1 force the render mode. The
+ * detection above only trusts what the environment *says*; inside
+ * tmux (which drops COLORTERM in panes) a truecolor-capable setup
+ * looks like a plain one, so a manual override is the honest fix —
+ * the terminal either paints it or shows garbage.
+ */
+static enum video_mode video_env_override(enum video_mode detected)
+{
+	const char *s = getenv("DOOMT_TRUECOLOR");
+
+	if (s && *s && strcmp(s, "0") != 0)
+		return VIDEO_MODE_HALFBLOCK;
+	s = getenv("DOOMT_ASCII");
+	if (s && *s && strcmp(s, "0") != 0)
+		return VIDEO_MODE_ASCII;
+	return detected;
+}
+
+/* --- Asking the terminal itself (ticket 07) ------------------------------------
+ *
+ * The environment can be silent about truecolor even when the
+ * terminal can draw it: tmux drops COLORTERM in panes, ssh does not
+ * forward it by default, and plenty of terminals never set it. So
+ * after the env-string detection, when the mode is still ASCII, doomt
+ * asks the terminal directly and lets a positive answer upgrade:
+ *
+ *   - Direct terminals get an XTGETTCAP query (term.c sends it, waits
+ *     up to a half-second, video.c parses the reply). xterm, foot,
+ *     kitty, ghostty, wezterm answer; anything else stays silent and
+ *     the env decision stands.
+ *   - Inside tmux ($TMUX set) the query would be eaten (passthrough is
+ *     off by default, tmux#3755), but tmux >= 3.2 probes the outer
+ *     terminal itself at attach time and reports the result as
+ *     client_termfeatures — one `tmux display -p` call reads it.
+ *
+ * Probes only upgrade, never downgrade; the env override above runs
+ * last and can still force either mode.
+ */
+
+/* tmux's own verdict on the outer terminal: 1 = RGB known,
+ * 0 = features known but no RGB, -1 = cannot tell (no TMUX, no tmux
+ * binary, pre-3.2 tmux). *unicode is raised when the client reports
+ * UTF-8 (client_utf8), which is what the pane's half-block glyph needs
+ * when the locale string inside the pane is empty.
+ */
+static int tmux_probe_truecolor(int *unicode)
+{
+	const char *cmd =
+		"tmux display -p '#{client_termfeatures} #{client_utf8}'"
+		" 2>/dev/null";
+	char buf[1024];
+	FILE *f;
+	int truecolor = VIDEO_PROBE_UNKNOWN;
+
+	f = popen(cmd, "r");
+	if (!f)
+		return VIDEO_PROBE_UNKNOWN;
+	if (fgets(buf, sizeof(buf), f) != NULL) {
+		/* Format: comma-separated features, then the client's
+		 * UTF-8 flag as the final field: "256,RGB,title 1".
+		 */
+		char *tok, *end = NULL;
+
+		for (tok = strtok_r(buf, ", \t\r\n", &end); tok;
+			tok = strtok_r(NULL, ", \t\r\n", &end)) {
+			if (strcmp(tok, "RGB") == 0)
+				truecolor = 1;
+			else if (strcmp(tok, "1") == 0)
+				*unicode = 1;
+		}
+	}
+	(void)pclose(f);
+	return truecolor;
+}
+
+/* The layered decision for an opened video output: env detection (or
+ * an env override) stands unless a probe upgrades it. Runs once, at
+ * DG_Init — raw mode is on and stdin is ours; never per resize.
+ */
+static void backend_refine_video_mode(struct video_output *vo)
+{
+	const char *locale;
+	const char *tmux;
+	int unicode, truecolor;
+
+	if (vo->mode != VIDEO_MODE_ASCII)
+		return; /* the environment already chose half-blocks */
+	if (!isatty(STDIN_FILENO) || !isatty(STDOUT_FILENO))
+		return; /* no terminal to ask */
+
+	locale = locale_from_env();
+	unicode = video_locale_unicode(locale);
+	tmux = getenv("TMUX");
+	if (tmux && *tmux) {
+		/* tmux answers for the outer terminal. */
+		truecolor = tmux_probe_truecolor(&unicode);
+	} else {
+		truecolor = term_query_truecolor(TERM_QUERY_TIMEOUT_MS);
+	}
+
+	vo->mode = video_env_override(video_mode_upgrade(vo->mode,
+		truecolor, unicode));
+}
+
 int backend_video_open(struct video_output *vo)
 {
 	vo->grid = terminal_grid();
-	vo->mode = video_detect_mode(getenv("TERM"), getenv("COLORTERM"),
-		locale_from_env());
+	vo->mode = video_env_override(video_detect_mode(getenv("TERM"),
+		getenv("COLORTERM"), locale_from_env()));
 	vo->cap = video_render_capacity(&vo->grid);
 	vo->buf = malloc(vo->cap);
 	return vo->buf ? 0 : -1;
@@ -117,8 +222,10 @@ int backend_video_refresh(struct video_output *vo)
 		return 0;
 
 	vo->grid = now;
-	vo->mode = video_detect_mode(getenv("TERM"), getenv("COLORTERM"),
-		locale_from_env());
+	/* The mode is decided once (open + probe, ticket 07); a resize
+	 * re-fits the grid but cannot change what the terminal can
+	 * draw, so the mode is left alone here.
+	 */
 	cap = video_render_capacity(&now);
 	if (cap > vo->cap) {
 		char *grown = realloc(vo->buf, cap);
@@ -168,6 +275,10 @@ void DG_Init(void)
 		fprintf(stderr, "doomt: could not switch the terminal into raw mode\n");
 		exit(1);
 	}
+	/* Raw mode is on, so the terminal can be asked for itself now
+	 * (ticket 07): one XTGETTCAP round or one tmux query, once.
+	 */
+	backend_refine_video_mode(&screen);
 	input_init(&keys);
 	keys_open = 1;
 	I_AtExit(backend_engine_quit, true);

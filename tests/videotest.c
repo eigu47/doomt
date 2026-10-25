@@ -60,6 +60,107 @@ static void test_mode_detection(void)
 		"an old terminal falls back to ASCII mode");
 }
 
+/* video_locale_unicode: the half of the decision the environment can
+ * carry on its own.
+ */
+static void test_locale_unicode(void)
+{
+	check(video_locale_unicode("C.UTF-8") == 1,
+		"a C.UTF-8 locale is Unicode");
+	check(video_locale_unicode("en_US.utf8") == 1,
+		"a lowercase .utf8 locale is Unicode");
+	check(video_locale_unicode("en_US.UTF-8") == 1,
+		"an uppercase locale is Unicode");
+	check(video_locale_unicode("C") == 0,
+		"a plain C locale is not Unicode");
+	check(video_locale_unicode("") == 0,
+		"an empty locale is not Unicode");
+	check(video_locale_unicode(NULL) == 0,
+		"a missing locale is not Unicode");
+}
+
+/* video_parse_truecolor_reply: the XTGETTCAP reply, in every shape
+ * terminals send it, says yes / no / not-an-answer.
+ */
+static int parse_probe_reply(const char *s)
+{
+	return video_parse_truecolor_reply((const unsigned char *)s,
+		strlen(s));
+}
+
+static void test_probe_reply_parsing(void)
+{
+	/* xterm batches all names into one reply: RGB=8 (hex "38"),
+	 * then the unknown Tc echoed without a value. */
+	check(parse_probe_reply("\033P1+r524742=38;5463\033\\") == 1,
+		"xterm's batched RGB=8 reply says truecolor");
+
+	/* kitty and foot answer one reply per name. */
+	check(parse_probe_reply("\033P1+r524742=38\033\\"
+			"\033P1+r5463=31\033\\") == 1,
+		"separate RGB and Tc replies say truecolor");
+	check(parse_probe_reply("\033P1+r5463=31\033\\") == 1,
+		"a lone Tc=1 reply says truecolor");
+
+	/* Boolean spelling: a known name without a value (foot). */
+	check(parse_probe_reply("\033P1+r524742\033\\") == 1,
+		"a valueless RGB reply says truecolor");
+
+	/* The terminal answered, and said no. */
+	check(parse_probe_reply("\033P0+r524742\033\\") == 0,
+		"an unknown-RGB reply answers no");
+	check(parse_probe_reply("\033P1+r524742=30\033\\") == 0,
+		"an RGB=0 reply answers no");
+	check(parse_probe_reply("\033P1+r436f=323536\033\\") == 0,
+		"a reply about another cap answers no");
+
+	/* Not an answer at all. */
+	check(parse_probe_reply("") == VIDEO_PROBE_UNKNOWN,
+		"no bytes are no answer");
+	check(parse_probe_reply("some gameplay bytes") == VIDEO_PROBE_UNKNOWN,
+		"non-DCS bytes are no answer");
+	check(parse_probe_reply("\033P1+r524742=38") == VIDEO_PROBE_UNKNOWN,
+		"an unterminated reply is not parsed yet");
+
+	/* A reply split across two reads parses once joined. */
+	check(parse_probe_reply("\033P1+r52") == VIDEO_PROBE_UNKNOWN,
+		"a split reply is no answer until it completes");
+	char joined[64];
+
+	strcpy(joined, "\033P1+r52");
+	strcat(joined, "4742=38\033\\");
+	check(parse_probe_reply(joined) == 1,
+		"the joined split reply says truecolor");
+
+	/* Other replies may share the stream (a cursor report ahead of
+	 * the answer): the DCS reply is still found.
+	 */
+	check(parse_probe_reply("\033[1;1R\033P1+r524742=38\033\\") == 1,
+		"the DCS reply is found among other reply bytes");
+}
+
+/* video_mode_upgrade: probes lift an env-detected ASCII mode to
+ * half-blocks, and only on a yes to both halves.
+ */
+static void test_mode_upgrade(void)
+{
+	check(video_mode_upgrade(VIDEO_MODE_ASCII, 1, 1)
+			== VIDEO_MODE_HALFBLOCK,
+		"a yes probe upgrades ASCII to half-blocks");
+	check(video_mode_upgrade(VIDEO_MODE_ASCII, 1, 0)
+			== VIDEO_MODE_ASCII,
+		"a yes probe cannot beat a non-Unicode locale");
+	check(video_mode_upgrade(VIDEO_MODE_ASCII, 0, 1)
+			== VIDEO_MODE_ASCII,
+		"an answered-no probe keeps ASCII");
+	check(video_mode_upgrade(VIDEO_MODE_ASCII, VIDEO_PROBE_UNKNOWN, 1)
+			== VIDEO_MODE_ASCII,
+		"an unknown probe keeps ASCII");
+	check(video_mode_upgrade(VIDEO_MODE_HALFBLOCK, 0, 0)
+			== VIDEO_MODE_HALFBLOCK,
+		"probes never downgrade half-blocks");
+}
+
 /* The renderer's whole output for a frame must be the exact byte stream
  * we specify: cursor-positioned rows, 24-bit SGR, the half-block glyph,
  * and reset+space letterbox margins.
@@ -246,6 +347,9 @@ static void test_perf(void)
 int main(void)
 {
 	test_mode_detection();
+	test_locale_unicode();
+	test_probe_reply_parsing();
+	test_mode_upgrade();
 	test_halfblock_exact_bytes();
 	test_ascii_exact_bytes();
 	test_place();

@@ -1,14 +1,15 @@
 /* term.h — the terminal's lifecycle for the Terminal backend.
  *
- * Raw-mode keyboard, terminal state save/restore, and the exit
- * request plumbing (Ctrl-C in the byte stream or a signal). This is
- * the one deliberately impure module of the input half: everything
- * testable without a terminal lives in input.c; what lives here needs
- * a real (or pty) terminal and is covered by the pty smoke test.
+ * Raw-mode keyboard and terminal state save/restore. This is the one
+ * deliberately impure module of the input half: everything testable
+ * without a terminal lives in input.c; what lives here needs a real
+ * (or pty) terminal and is covered by the pty smoke test.
  *
  * Restore is idempotent and registered with atexit(3) on enter, so
  * every exit path — menu quit, Ctrl-C, I_Error, kill -TERM — leaves
- * the terminal exactly as the caller left it.
+ * the terminal exactly as the caller left it. Exit requests themselves
+ * go through quit.h (deepening spec, Ticket 1): the signal handler
+ * below writes to the one quit flag.
  */
 
 #ifndef DOOMT_TERM_H
@@ -17,7 +18,7 @@
 #include <sys/types.h>
 #include <stddef.h>
 
-#include "video.h" /* struct video_probe: the probe answers */
+#include "video_probe.h" /* struct video_probe: the probe answers */
 
 /* Milliseconds to wait for an XTGETTCAP reply before giving up. Short
  * enough not to be noticed (it runs while the engine is starting up),
@@ -49,14 +50,6 @@ void term_leave(void);
  * bytes read (0 when none are pending), or -1 on error/EOF.
  */
 ssize_t term_read_input(unsigned char *buf, size_t cap);
-
-/* Request a clean exit (from outside the parser, e.g. a signal).
- * Checked by the main loop between frames.
- */
-void term_request_exit(void);
-
-/* Non-zero once an exit has been requested. */
-int term_exit_requested(void);
 
 /* Ask the terminal what it can draw (tickets 07/08): send an
  * XTGETTCAP query for the RGB, Tc and Co terminfo caps and wait up to

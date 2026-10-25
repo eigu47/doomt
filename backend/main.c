@@ -19,6 +19,7 @@
 #include "backend.h"
 #include "doomgeneric.h"
 #include "loop.h"
+#include "quit.h"
 #include "video.h"
 #include "wad.h"
 
@@ -92,8 +93,13 @@ static void paint_test_pattern(void)
 static int run_test_pattern(void)
 {
 	struct video_output vo;
+	/* The same Mode decision the game makes (deepening spec,
+	 * Ticket 1): under the test runner there is no tty, so the
+	 * probe stays silent and the env floor stands.
+	 */
+	enum video_mode mode = backend_decide_mode();
 
-	if (backend_video_open(&vo) != 0) {
+	if (backend_video_open(&vo, mode) != 0) {
 		fprintf(stderr, "doomt: out of memory sizing the frame buffer\n");
 		return 1;
 	}
@@ -221,7 +227,11 @@ static void loop_frame(void *ud)
 static int loop_quit(void *ud)
 {
 	(void)ud;
-	return backend_should_quit();
+	/* The one quit flag (deepening spec, Ticket 1): signal, Ctrl-C
+	 * in the key stream, or the engine's menu quit — whichever
+	 * asked first.
+	 */
+	return quit_pending();
 }
 
 static uint32_t loop_now(void *ud)

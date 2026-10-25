@@ -122,14 +122,18 @@ struct video_env {
 struct video_probe;
 typedef void (*video_probe_fn)(struct video_probe *out, int *unicode);
 
-/* The decision ladder: env detection sets the floor (TERM, COLORTERM,
- * and the Unicode-ness of the locale); with a real terminal, a plugged
- * in adapter, and a floor below half-blocks, one probe round may
- * upgrade (truecolor outranks the 256 tier; a positive answer also
+/* The decision ladder: the DOOMT_TRUECOLOR/DOOMT_ASCII override
+ * applies first — a forced answer is final (probes only ever upgrade,
+ * so they could never improve it) and short-circuits the probe round:
+ * no query bytes and no probe wait when the override already forces
+ * the answer. Otherwise env detection sets the floor (TERM, COLORTERM,
+ * and the Unicode-ness of the locale), and with a real terminal, a
+ * plugged in adapter, and a floor below half-blocks, one probe round
+ * may upgrade (truecolor outranks the 256 tier; a positive answer also
  * needs a positive Unicode signal, since the half-block glyph needs
- * both); the DOOMT_TRUECOLOR/DOOMT_ASCII override applies last, once.
- * Probes never run when the environment already chose half-blocks (no
- * query bytes on a wire that does not need them) and never downgrade.
+ * both). Probes never run when the environment already chose
+ * half-blocks (no query bytes on a wire that does not need them) and
+ * never downgrade.
  */
 enum video_mode video_decide(const struct video_env *env, int real_terminal,
 	video_probe_fn probe);

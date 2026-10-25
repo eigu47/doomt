@@ -195,9 +195,12 @@ static void test_probe_guards(void)
 		"the probe is never called when the floor is half-blocks");
 }
 
-/* The DOOMT_TRUECOLOR/DOOMT_ASCII overrides apply last: they can force
- * a mode the probe did not support, and a value of "0" (or empty/NULL)
- * means "not set" — the documented spelling for unsetting.
+/* The DOOMT_TRUECOLOR/DOOMT_ASCII overrides apply before the probe
+ * round: a forced answer is final (probes only upgrade, so they could
+ * never improve it), and the forcing override short-circuits ahead of
+ * the probe — no query bytes and no probe wait on a tty whose answer
+ * would be discarded. A value of "0" (or empty/NULL) means "not set" —
+ * the documented spelling for unsetting.
  */
 static void test_override_last(void)
 {
@@ -207,9 +210,22 @@ static void test_override_last(void)
 	check(decide("vt100", "", "C", 1, "1", NULL)
 			== VIDEO_MODE_HALFBLOCK,
 		"DOOMT_TRUECOLOR forces half-blocks over a no probe");
+	check(fake_probe_state.called == 0,
+		"DOOMT_TRUECOLOR short-circuits before the probe is asked");
 	check(decide("xterm-256color", "truecolor", "C.UTF-8", 1, NULL, "1")
 			== VIDEO_MODE_ASCII,
 		"DOOMT_ASCII forces ASCII over a half-block env");
+	check(fake_probe_state.called == 0,
+		"DOOMT_ASCII short-circuits before the probe is asked");
+	/* The discarded round that really used to happen: an ASCII
+	 * floor forced to ASCII on a real tty still asked the terminal
+	 * first (the answer could never lift the mode past the
+	 * override, so the wait bought nothing). */
+	check(decide("vt100", "", "en_US.UTF-8", 1, NULL, "1")
+			== VIDEO_MODE_ASCII,
+		"DOOMT_ASCII forces ASCII over an ASCII floor on a real tty");
+	check(fake_probe_state.called == 0,
+		"DOOMT_ASCII over an ASCII floor never asks the probe");
 
 	/* A value of "0" is the documented off. */
 	check(decide("vt100", "", "C", 1, "0", NULL) == VIDEO_MODE_ASCII,

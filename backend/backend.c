@@ -126,7 +126,7 @@ static const char *locale_from_env(void)
  * fill the probe answers, raise the unicode signal when the terminal
  * carries one, self-guard when there is nothing to ask. Probes only
  * upgrade, never downgrade; the DOOMT_TRUECOLOR/DOOMT_ASCII override
- * runs last, inside video_decide.
+ * short-circuits ahead of any probe round, inside video_decide.
  */
 
 /* The direct adapter: the XTGETTCAP poll. term_query_truecolor

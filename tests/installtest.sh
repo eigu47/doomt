@@ -268,20 +268,9 @@ check "fallback installs a verified WAD" \
 
 # --- scenario 5: Prebuilt 404 + no compiler → fail before any download ------------
 rm -rf "$BIN" "$DATA"   # fresh so the binary step must run (and fail)
-out=$(env PATH="$FAKEBIN:$ONLYBIN" \
-	HOME="$SANDBOX/home" \
-	DOOMT_BIN_DIR="$BIN" \
-	DOOMT_DATA_DIR="$DATA" \
-	DOOMT_SRC_DIR="$DATA/src" \
-	DOOMT_NO_LAUNCH=1 \
-	DOOMT_VERSION=v9.9.9 \
-	DOOMT_TEST_FAKE_VERSION=9.9.9 \
-	DOOMT_WAD_SIZE="$WAD_SIZE" \
-	DOOMT_WAD_MD5="$WAD_MD5" \
-	DOOMT_TEST_LOG="$LOG" \
-	DOOMT_TEST_FIXTURES="$FIXTURES" \
-	DOOMT_TEST_NO_PREBUILT=1 \
-	sh install.sh 2>&1); rc=$?
+out=$(run_install \
+	"PATH=$FAKEBIN:$ONLYBIN" \
+	DOOMT_TEST_NO_PREBUILT=1); rc=$?
 check "no-compiler fallback exits nonzero" test "$rc" -ne 0
 if printf '%s\n' "$out" | grep -qi 'no C compiler'; then
 	ok "no-compiler message names the problem"

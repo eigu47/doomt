@@ -63,7 +63,7 @@ jobs:
           strip ./doomt 2>/dev/null || true
           cp ./doomt doomt-${{ matrix.name }}
 
-      - name: Upload the Prebuilt artifact
+      - name: Upload the Prebuilt
         if: startsWith(github.ref, 'refs/tags/')
         uses: actions/upload-artifact@v4
         with:

@@ -5,9 +5,8 @@
  * Style matches tests/run.sh: TAP-ish `ok - <name>` lines, nonzero exit
  * on failure. `make build/videotest` compiles it against the same
  * engine headers the backend uses. The Mode decision tests (deepening
- * spec, Ticket 1) drive the whole ladder through `video_decide` with a
- * fake probe adapter — no real terminal needed — so they include the
- * private probe header directly (-Ibackend does that).
+ * spec, Ticket 1; env-only since doomt-env-decision) drive the whole
+ * ladder through `video_decide` — no real terminal needed.
  */
 
 #include <stdio.h>
@@ -16,8 +15,6 @@
 #include <time.h>
 
 #include "video.h"
-#include "video_probe.h"
-
 
 static int passes = 0;
 static int fails = 0;
@@ -37,38 +34,14 @@ static void check(int cond, const char *name)
  *
  * video_decide is the one call that picks the render mode: the
  * DOOMT_TRUECOLOR/DOOMT_ASCII override is decisive — a forced answer
- * short-circuits the probe round, since probes only ever upgrade —
- * and otherwise env strings set the floor and the Capability probe
- * (passed in as a function pointer, so tests supply a fake adapter)
- * may upgrade ASCII → 256 → half-blocks. Every case below drives the
- * whole ladder through that one call; there is no real terminal, no
- * real probe.
+ * is final — and otherwise env strings (TERM, COLORTERM, locale) set
+ * the floor: truecolor half-blocks, the 256-color tier, or ASCII. The
+ * environment is never asked anything and nothing is waited on.
  */
 
-/* The fake probe adapter: canned answers in file-scope statics, plus
- * a call counter so tests can see whether the decision actually asked.
- * Like the real tmux adapter it may only *raise* the unicode signal.
- */
-static struct {
-	int called;
-	struct video_probe answers;
-	int unicode;
-} fake_probe_state;
-
-static void fake_probe(struct video_probe *out, int *unicode)
-{
-	fake_probe_state.called++;
-	*out = fake_probe_state.answers;
-	if (fake_probe_state.unicode)
-		*unicode = 1;
-}
-
-/* One decision through the seam: env strings, a real-terminal flag,
- * the fake adapter, the override strings. The counter resets per call
- * so each check sees only its own probe traffic.
- */
+/* One decision: env strings and the override strings. */
 static enum video_mode decide(const char *term, const char *colorterm,
-	const char *locale, int real_terminal, const char *force_truecolor,
+	const char *locale, const char *force_truecolor,
 	const char *force_ascii)
 {
 	const struct video_env env = {
@@ -79,248 +52,73 @@ static enum video_mode decide(const char *term, const char *colorterm,
 		.force_ascii = force_ascii,
 	};
 
-	fake_probe_state.called = 0;
-	return video_decide(&env, real_terminal, fake_probe);
+	return video_decide(&env);
 }
 
 /* The env floor: exactly the ladder the detection tests pinned, driven
- * through the decision. No real terminal here — the probe must not
- * even be asked.
+ * through the decision.
  */
 static void test_env_floor(void)
 {
 	/* Truecolor + UTF-8 → half-blocks. */
-	check(decide("xterm-256color", "truecolor", "C.UTF-8", 0, NULL, NULL)
+	check(decide("xterm-256color", "truecolor", "C.UTF-8", NULL, NULL)
 			== VIDEO_MODE_HALFBLOCK,
 		"COLORTERM=truecolor selects half-block mode");
-	check(decide("xterm-256color", "24bit", "en_US.utf8", 0, NULL, NULL)
+	check(decide("xterm-256color", "24bit", "en_US.utf8", NULL, NULL)
 			== VIDEO_MODE_HALFBLOCK,
 		"COLORTERM=24bit and utf8 locale select half-block mode");
-	check(decide("xterm-kitty", NULL, "en_US.UTF-8", 0, NULL, NULL)
+	check(decide("xterm-kitty", NULL, "en_US.UTF-8", NULL, NULL)
 			== VIDEO_MODE_HALFBLOCK,
 		"kitty's truecolor and UTF-8 locale select half-block mode");
 
 	/* Missing truecolor → the ladder steps down (ticket 08). */
-	check(decide("xterm-256color", NULL, "en_US.UTF-8", 0, NULL, NULL)
+	check(decide("xterm-256color", NULL, "en_US.UTF-8", NULL, NULL)
 			== VIDEO_MODE_256,
 		"no COLORTERM but a 256color TERM takes the 256 tier");
-	check(decide("tmux-256color", NULL, "en_US.UTF-8", 0, NULL, NULL)
+	check(decide("tmux-256color", NULL, "en_US.UTF-8", NULL, NULL)
 			== VIDEO_MODE_256,
 		"a tmux-256color pane takes the 256 tier");
-	check(decide("xterm-256color", "truecolor", "C", 0, NULL, NULL)
+	check(decide("xterm-256color", "truecolor", "C", NULL, NULL)
 			== VIDEO_MODE_ASCII,
 		"non-UTF-8 locale falls back to ASCII mode");
-	check(decide("xterm-ghostty", NULL, "en_US.UTF-8", 0, NULL, NULL)
+	check(decide("xterm-ghostty", NULL, "en_US.UTF-8", NULL, NULL)
 			== VIDEO_MODE_ASCII,
 		"a TERM that names neither color depth falls back to ASCII");
-	check(decide("linux", NULL, "en_US.UTF-8", 0, NULL, NULL)
+	check(decide("linux", NULL, "en_US.UTF-8", NULL, NULL)
 			== VIDEO_MODE_ASCII,
 		"the plain Linux console falls back to ASCII mode");
-	check(decide("vt100", "", NULL, 0, NULL, NULL)
+	check(decide("vt100", "", NULL, NULL, NULL)
 			== VIDEO_MODE_ASCII,
 		"an old terminal falls back to ASCII mode");
-	check(fake_probe_state.called == 0,
-		"no real terminal: the fake probe is never asked");
-}
-
-/* The probe half: with a real terminal, an answering adapter upgrades
- * the floor — ASCII → 256 → half-blocks — and only on a yes to the
- * dimension it claims.
- */
-static void test_probe_upgrade(void)
-{
-	/* A truecolor yes lifts ASCII all the way (a Unicode locale). */
-	fake_probe_state.answers = (struct video_probe){ 1, 1 };
-	fake_probe_state.unicode = 1;
-	check(decide("vt100", "", "en_US.UTF-8", 1, NULL, NULL)
-			== VIDEO_MODE_HALFBLOCK,
-		"a truecolor probe upgrades ASCII to half-blocks");
-	check(fake_probe_state.called == 1,
-		"the decision asks the probe exactly once");
-
-	/* A Co=256 yes lifts ASCII one step. */
-	fake_probe_state.answers =
-		(struct video_probe){ VIDEO_PROBE_UNKNOWN, 1 };
-	check(decide("vt100", "", "en_US.UTF-8", 1, NULL, NULL)
-			== VIDEO_MODE_256,
-		"a Co=256 probe upgrades ASCII to the 256 tier");
-
-	/* From the 256 tier only truecolor lifts further. */
-	check(decide("xterm-256color", "", "en_US.UTF-8", 1, NULL, NULL)
-			== VIDEO_MODE_256,
-		"the tier cannot claim itself again");
-	fake_probe_state.answers = (struct video_probe){ 1, 1 };
-	check(decide("xterm-256color", "", "en_US.UTF-8", 1, NULL, NULL)
-			== VIDEO_MODE_HALFBLOCK,
-		"a truecolor probe upgrades the 256 tier to half-blocks");
-
-	/* A yes probe cannot beat a non-Unicode locale: the half-block
-	 * glyph needs UTF-8, and the adapter may only raise. */
-	fake_probe_state.unicode = 0;
-	check(decide("xterm-256color", "truecolor", "C", 1, NULL, NULL)
-			== VIDEO_MODE_ASCII,
-		"a yes probe cannot beat a non-Unicode locale");
-
-	/* The probe's unicode raise counts even when the locale string
-	 * is empty (tmux panes: client_utf8 is the honest signal). */
-	fake_probe_state.unicode = 1;
-	check(decide("xterm-ghostty", NULL, "", 1, NULL, NULL)
-			== VIDEO_MODE_HALFBLOCK,
-		"the probe's unicode raise upgrades an empty-locale env");
-}
-
-/* When the probe runs at all: only with a real terminal, and only when
- * the environment left the decision below half-blocks. And it only
- * ever upgrades — never downgrades a mode the environment proved.
- */
-static void test_probe_guards(void)
-{
-	/* No terminal, no ask: even a canned yes must stay unheard. */
-	fake_probe_state.answers = (struct video_probe){ 1, 1 };
-	fake_probe_state.unicode = 1;
-	check(decide("vt100", "", "en_US.UTF-8", 0, NULL, NULL)
-			== VIDEO_MODE_ASCII,
-		"with no real terminal a yes probe cannot reach the decision");
-	check(fake_probe_state.called == 0,
-		"with no real terminal the probe is never called");
-
-	/* The environment already chose half-blocks: asking again would
-	 * put query bytes on a wire that does not need them, so the
-	 * decision must not.
-	 */
-	fake_probe_state.answers = (struct video_probe){ 0, 0 };
-	fake_probe_state.unicode = 0;
-	check(decide("xterm-256color", "truecolor", "C.UTF-8", 1, NULL, NULL)
-			== VIDEO_MODE_HALFBLOCK,
-		"probes never downgrade half-blocks");
-	check(fake_probe_state.called == 0,
-		"the probe is never called when the floor is half-blocks");
 }
 
 /* The DOOMT_TRUECOLOR/DOOMT_ASCII overrides are decisive, applied
- * before the probe round: a forced answer is final (probes only
- * upgrade, so they could never improve it), and the forcing override
- * short-circuits ahead of the probe — no query bytes and no probe wait
- * on a tty whose answer would be discarded. A value of "0" (or
- * empty/NULL) means "not set" — the documented spelling for unsetting.
+ * first: a forced answer is final, whatever the env says or stays
+ * silent about. A value of "0" (or empty/NULL) means "not set" — the
+ * documented spelling for unsetting.
  */
 static void test_override_decisive(void)
 {
-	/* The probe answers no; the override forces anyway. */
-	fake_probe_state.answers = (struct video_probe){ 0, 0 };
-	fake_probe_state.unicode = 0;
-	check(decide("vt100", "", "C", 1, "1", NULL)
+	/* An env that claims nothing is forced anyway. */
+	check(decide("vt100", "", "C", "1", NULL)
 			== VIDEO_MODE_HALFBLOCK,
-		"DOOMT_TRUECOLOR forces half-blocks over a no probe");
-	check(fake_probe_state.called == 0,
-		"DOOMT_TRUECOLOR short-circuits before the probe is asked");
-	check(decide("xterm-256color", "truecolor", "C.UTF-8", 1, NULL, "1")
+		"DOOMT_TRUECOLOR forces half-blocks over a silent env");
+	check(decide("xterm-256color", "truecolor", "C.UTF-8", NULL, "1")
 			== VIDEO_MODE_ASCII,
 		"DOOMT_ASCII forces ASCII over a half-block env");
-	check(fake_probe_state.called == 0,
-		"DOOMT_ASCII short-circuits before the probe is asked");
-	/* The discarded round that really used to happen: an ASCII
-	 * floor forced to ASCII on a real tty still asked the terminal
-	 * first (the answer could never lift the mode past the
-	 * override, so the wait bought nothing). */
-	check(decide("vt100", "", "en_US.UTF-8", 1, NULL, "1")
+	/* An ASCII floor forced to ASCII is just ASCII. */
+	check(decide("vt100", "", "en_US.UTF-8", NULL, "1")
 			== VIDEO_MODE_ASCII,
-		"DOOMT_ASCII forces ASCII over an ASCII floor on a real tty");
-	check(fake_probe_state.called == 0,
-		"DOOMT_ASCII over an ASCII floor never asks the probe");
+		"DOOMT_ASCII forces ASCII over an ASCII floor");
 
 	/* A value of "0" is the documented off. */
-	check(decide("vt100", "", "C", 1, "0", NULL) == VIDEO_MODE_ASCII,
+	check(decide("vt100", "", "C", "0", NULL) == VIDEO_MODE_ASCII,
 		"a DOOMT_TRUECOLOR of 0 is not an override");
-	check(decide("xterm-256color", "truecolor", "C.UTF-8", 1, "0", "0")
+	check(decide("xterm-256color", "truecolor", "C.UTF-8", "0", "0")
 			== VIDEO_MODE_HALFBLOCK,
 		"a DOOMT_ASCII of 0 is not an override");
-	check(decide("vt100", "", "C", 1, "", NULL) == VIDEO_MODE_ASCII,
+	check(decide("vt100", "", "C", "", NULL) == VIDEO_MODE_ASCII,
 		"an empty DOOMT_TRUECOLOR is not an override");
-}
-
-/* video_parse_truecolor_reply: the XTGETTCAP reply, in every shape
- * terminals send it, fills each dimension with yes / no / not-an-answer.
- */
-static struct video_probe parse_probe_reply(const char *s)
-{
-	struct video_probe p = VIDEO_PROBE_INIT;
-
-	video_parse_truecolor_reply((const unsigned char *)s, strlen(s), &p);
-	return p;
-}
-
-static void test_probe_reply_parsing(void)
-{
-	struct video_probe p;
-
-	/* xterm batches all names into one reply — with the query
-	 * ordered RGB;Co;Tc, the known RGB=8 (hex "38") and Co=256 (hex
-	 * "323536") are answered before the unknown Tc is echoed. */
-	p = parse_probe_reply("\033P1+r524742=38;436f=323536;5463\033\\");
-	check(p.truecolor == 1 && p.colors256 == 1,
-		"xterm's batched RGB=8 + Co=256 reply claims both tiers");
-
-	/* kitty and foot answer one reply per name. */
-	p = parse_probe_reply("\033P1+r524742=38\033\\"
-			"\033P1+r436f=323536\033\\"
-			"\033P0+r5463\033\\");
-	check(p.truecolor == 1 && p.colors256 == 1,
-		"per-name replies: RGB=8 wins, an unknown Tc cannot clobber it");
-	p = parse_probe_reply("\033P1+r5463=31\033\\");
-	check(p.truecolor == 1 && p.colors256 == VIDEO_PROBE_UNKNOWN,
-		"a lone Tc=1 reply says truecolor");
-	p = parse_probe_reply("\033P1+r436f=323536\033\\");
-	check(p.truecolor == VIDEO_PROBE_UNKNOWN && p.colors256 == 1,
-		"a lone Co=256 reply claims the 256 tier");
-
-	/* Boolean spelling: a known name without a value (foot). */
-	p = parse_probe_reply("\033P1+r524742\033\\");
-	check(p.truecolor == 1,
-		"a valueless RGB reply says truecolor");
-
-	/* The terminal answered, and said no. */
-	p = parse_probe_reply("\033P0+r524742\033\\");
-	check(p.truecolor == 0,
-		"an unknown-RGB reply answers no");
-	p = parse_probe_reply("\033P1+r524742=30\033\\");
-	check(p.truecolor == 0 && p.colors256 == VIDEO_PROBE_UNKNOWN,
-		"an RGB=0 reply answers no");
-	p = parse_probe_reply("\033P1+r436f=38\033\\");
-	check(p.colors256 == 0,
-		"a Co=8 (8 colors) reply answers no for the tier");
-
-	/* Not an answer at all. */
-	p = parse_probe_reply("");
-	check(p.truecolor == VIDEO_PROBE_UNKNOWN &&
-		p.colors256 == VIDEO_PROBE_UNKNOWN,
-		"no bytes are no answer");
-	p = parse_probe_reply("some gameplay bytes");
-	check(p.truecolor == VIDEO_PROBE_UNKNOWN &&
-		p.colors256 == VIDEO_PROBE_UNKNOWN,
-		"non-DCS bytes are no answer");
-	p = parse_probe_reply("\033P1+r524742=38");
-	check(p.truecolor == VIDEO_PROBE_UNKNOWN,
-		"an unterminated reply is not parsed yet");
-
-	/* A reply split across two reads parses once joined. */
-	p = parse_probe_reply("\033P1+r52");
-	check(p.truecolor == VIDEO_PROBE_UNKNOWN,
-		"a split reply is no answer until it completes");
-	char joined[64];
-
-	strcpy(joined, "\033P1+r52");
-	strcat(joined, "4742=38\033\\");
-	p = parse_probe_reply(joined);
-	check(p.truecolor == 1,
-		"the joined split reply says truecolor");
-
-	/* Other replies may share the stream (a cursor report ahead of
-	 * the answer): the DCS reply is still found.
-	 */
-	p = parse_probe_reply("\033[1;1R\033P1+r524742=38\033\\");
-	check(p.truecolor == 1,
-		"the DCS reply is found among other reply bytes");
 }
 
 /* video_256_index: nearest level of the 6x6x6 cube per channel. */
@@ -339,10 +137,6 @@ static void test_256_index(void)
 	check(video_256_index(0xffaabbcc) == 146,
 		"a light gray-blue maps high with a blue bias");
 }
-
-/* video_mode_upgrade is now internal: its cases are covered end-to-end
- * by the decision-ladder tests above (deepening spec, Ticket 1).
- */
 
 /* The renderer's whole output for a frame must be the exact byte stream
  * we specify: cursor-positioned rows, 24-bit SGR, the half-block glyph,
@@ -567,10 +361,7 @@ static void test_perf(void)
 int main(void)
 {
 	test_env_floor();
-	test_probe_upgrade();
-	test_probe_guards();
 	test_override_decisive();
-	test_probe_reply_parsing();
 	test_256_index();
 	test_halfblock_exact_bytes();
 	test_256_exact_bytes();
@@ -579,7 +370,6 @@ int main(void)
 	test_cell_aspect();
 	test_capacity();
 	test_perf();
-
 
 	if (fails > 0)
 		printf("# %d test(s) failed (%d passed)\n", fails, passes);

@@ -66,21 +66,25 @@ doomt --no-music      disable OPL music (sound effects stay on)
 | `DOOMT_ASCII=1`  | force the plain-ASCII render                                         |
 
 Detection is a three-tier ladder, each step claimed only by what the
-layer below actually advertises:
+environment actually advertises:
 
 1. **Truecolor half-blocks** — the environment says truecolor
-   (`COLORTERM`, `TERM`), or the terminal does when asked: doomt sends
-   an XTGETTCAP capability query (answered by xterm, foot, kitty,
-   ghostty, wezterm; this covers SSH, which does not forward
-   `COLORTERM` by default), or inside tmux asks tmux for the outer
-   terminal's detected features (tmux ≥ 3.2).
+   (`COLORTERM=truecolor`/`24bit`, or a `truecolor`/`direct`/`kitty`
+   TERM) plus a UTF-8 locale.
 2. **256-color half-blocks** — no truecolor, but a `256color` TERM
-   (tmux panes, ssh) or a probe `Co=256` answer: same layout, palette
-   colors. Visible banding in dark gradients, no tmux config needed.
+   (tmux panes, ssh): same layout, palette colors. Visible banding in
+   dark gradients.
 3. **ASCII** — glyph shading, the last resort.
 
-The overrides remain for setups the probes cannot see: tmux < 3.2,
-Apple Terminal, or any other misdetection.
+Nothing else is asked: doomt never queries the terminal, so startup is
+instant in every setup. When the environment lies or stays silent
+(tmux drops `COLORTERM` in panes, ssh does not forward it by default),
+force the answer:
+
+- `DOOMT_TRUECOLOR=1` renders truecolor half-blocks whatever the env
+  said — the fix for setups that support truecolor and don't
+  advertise it.
+- `DOOMT_ASCII=1` forces the plain-ASCII render.
 
 ## Windows / WSL
 

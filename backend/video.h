@@ -11,9 +11,8 @@
  *
  * The header keeps the renderer half plus the one Mode decision call
  * (deepening spec, Ticket 1). Everything else about detection — the
- * probe result type, the detect/parse/upgrade helpers — is private
- * (video_probe.h, video.c), so "when do we ask the terminal?" is
- * answered in one file.
+ * env-floor ladder — is private (video.c), so "how is the mode
+ * picked?" is answered in one file.
  */
 
 #ifndef DOOMT_VIDEO_H
@@ -25,10 +24,9 @@
 
 /* Rendering modes. Half-blocks: two vertical pixels per cell with
  * 24-bit color, or with 256-color palette entries (VIDEO_MODE_256, the
- * middle tier: everywhere tmux-256color-style TERM already advertises
- * 256 colors, no probe needed). ASCII: glyph shading for terminals
- * without truecolor, 256 colors, or Unicode (GLOSSARY: "ASCII mode" is
- * the fallback path).
+ * middle tier: everywhere a 256color-style TERM advertises the palette).
+ * ASCII: glyph shading for terminals without truecolor, 256 colors, or
+ * Unicode (GLOSSARY: "ASCII mode" is the fallback path).
  */
 enum video_mode {
 	VIDEO_MODE_ASCII,
@@ -91,14 +89,12 @@ int video_256_index(pixel_t p);
 
 /* --- The Mode decision (GLOSSARY: "Mode decision") ----------------------------
  *
- * The one call that picks the render mode, made once at startup after
- * raw mode is on: the DOOMT_TRUECOLOR/DOOMT_ASCII override is
- * decisive and applied once — a forced answer short-circuits the
- * probe round (probes only upgrade, so they could never improve a
- * forced mode) — and otherwise env strings set the floor with a
- * Capability probe that may upgrade (ASCII → 256 → truecolor). Every
- * caller — game init and --test-pattern
- * alike — goes through this one function; nothing re-decides on resize.
+ * The one call that picks the render mode, made once at startup:
+ * the DOOMT_TRUECOLOR/DOOMT_ASCII override is decisive and applied
+ * first — a forced answer is final — and otherwise the environment
+ * strings set the floor (ASCII → 256 → truecolor). Every caller —
+ * game init and --test-pattern alike — goes through this one
+ * function; nothing re-decides on resize.
  */
 
 /* The decision's inputs: the raw environment strings. NULL and ""
@@ -114,31 +110,11 @@ struct video_env {
 	const char *force_ascii;
 };
 
-/* The Capability probe seam (spec, Ticket 1): one function pointer the
- * decision may call once, to ask the terminal itself. An adapter fills
- * *out with the probe answers and may *raise* *unicode (the tmux
- * adapter carries client_utf8; the direct-terminal adapter leaves it).
- * Adapters self-guard: with no terminal to ask they leave the answers
- * unknown, and the caller decides when asking is safe (raw mode on) by
- * passing real_terminal.
+/* The Mode decision: the DOOMT_TRUECOLOR/DOOMT_ASCII override is
+ * decisive and applied first, the env strings set the floor otherwise.
+ * Nothing is asked and nothing is waited on. (GLOSSARY: "Mode
+ * decision".)
  */
-struct video_probe;
-typedef void (*video_probe_fn)(struct video_probe *out, int *unicode);
-
-/* The decision ladder: the DOOMT_TRUECOLOR/DOOMT_ASCII override
- * applies first — a forced answer is final (probes only ever upgrade,
- * so they could never improve it) and short-circuits the probe round:
- * no query bytes and no probe wait when the override already forces
- * the answer. Otherwise env detection sets the floor (TERM, COLORTERM,
- * and the Unicode-ness of the locale), and with a real terminal, a
- * plugged in adapter, and a floor below half-blocks, one probe round
- * may upgrade (truecolor outranks the 256 tier; a positive answer also
- * needs a positive Unicode signal, since the half-block glyph needs
- * both). Probes never run when the environment already chose
- * half-blocks (no query bytes on a wire that does not need them) and
- * never downgrade.
- */
-enum video_mode video_decide(const struct video_env *env, int real_terminal,
-	video_probe_fn probe);
+enum video_mode video_decide(const struct video_env *env);
 
 #endif /* DOOMT_VIDEO_H */

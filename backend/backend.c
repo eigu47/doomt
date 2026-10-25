@@ -50,7 +50,6 @@
 #include "input.h"
 #include "quit.h"
 #include "term.h"
-#include "video_probe.h"
 
 /* The terminal's current size, probed from stdout's pty (TIOCGWINSZ).
  * When there is no pty, COLUMNS/LINES are the documented fallback, then
@@ -105,94 +104,11 @@ static const char *locale_from_env(void)
 	return getenv("LANG");
 }
 
-/* --- Asking the terminal itself (tickets 07/08) --------------------------------
- *
- * The environment can be silent about truecolor even when the
- * terminal can draw it: tmux drops COLORTERM in panes, ssh does not
- * forward it by default, and plenty of terminals never set it. So
- * after the env-string detection, when the floor is below half-blocks
- * and a real terminal is attached, video_decide calls the one probe
- * adapter plugged in here and lets a positive answer upgrade:
- *
- *   - Direct terminals get an XTGETTCAP query (term.c sends it, waits
- *     up to a half-second, video.c parses the reply). xterm, foot,
- *     kitty, ghostty, wezterm answer; anything else stays silent and
- *     the env decision stands.
- *   - Inside tmux ($TMUX set) the query would be eaten (passthrough is
- *     off by default, tmux#3755), but tmux >= 3.2 probes the outer
- *     terminal itself at attach time and reports the result as
- *     client_termfeatures — one `tmux display -p` call reads it.
- *
- * Both adapters plug into the same seam (deepening spec, Ticket 1):
- * fill the probe answers, raise the unicode signal when the terminal
- * carries one, self-guard when there is nothing to ask. Probes only
- * upgrade, never downgrade; the DOOMT_TRUECOLOR/DOOMT_ASCII override
- * short-circuits ahead of any probe round, inside video_decide.
- */
-
-/* The direct adapter: the XTGETTCAP poll. term_query_truecolor
- * self-guards (it needs raw mode, so a no-tty or cooked-mode call
- * stays silent) and leaves the answers unknown when nothing replies.
- * It raises no unicode signal — the locale string already said it.
- */
-static void backend_probe_direct(struct video_probe *out, int *unicode)
-{
-	(void)unicode;
-	(void)term_query_truecolor(TERM_QUERY_TIMEOUT_MS, out);
-}
-
-/* The tmux adapter: tmux's own verdict on the outer terminal (tmux >=
- * 3.2 probes it at attach and reports the result as features). *out
- * gets 1/0 per dimension: RGB in the features list claims truecolor,
- * "256" claims the 256-color tier, and the client's UTF-8 flag
- * (client_utf8) raises *unicode — which is what the pane's half-block
- * glyph needs when the locale string inside the pane is empty.
- * Self-guard, both halves of the spec's rule: with no tty attached
- * there is nothing to ask, and without raw mode the tty is not in
- * game mode to ask about anything — either way the answers stay
- * unknown and nothing runs.
- */
-static void backend_probe_tmux(struct video_probe *out, int *unicode)
-{
-	const char *cmd =
-		"tmux display -p '#{client_termfeatures} #{client_utf8}'"
-		" 2>/dev/null";
-	char buf[1024];
-	FILE *f;
-
-	out->truecolor = VIDEO_PROBE_UNKNOWN;
-	out->colors256 = VIDEO_PROBE_UNKNOWN;
-
-	if (!term_raw_active() || !isatty(STDIN_FILENO) ||
-		!isatty(STDOUT_FILENO))
-		return; /* no tty in game mode: stay silent */
-
-	f = popen(cmd, "r");
-	if (!f)
-		return;
-	if (fgets(buf, sizeof(buf), f) != NULL) {
-		/* Format: comma-separated features, then the client's
-		 * UTF-8 flag as the final field: "256,RGB,title 1".
-		 */
-		char *tok, *end = NULL;
-
-		for (tok = strtok_r(buf, ", \t\r\n", &end); tok;
-			tok = strtok_r(NULL, ", \t\r\n", &end)) {
-			if (strcmp(tok, "RGB") == 0)
-				out->truecolor = 1;
-			else if (strcmp(tok, "256") == 0)
-				out->colors256 = 1;
-			else if (strcmp(tok, "1") == 0)
-				*unicode = 1;
-		}
-	}
-	(void)pclose(f);
-}
-
 /* The Mode decision, this backend's way (GLOSSARY: "Mode decision"):
- * the env strings, the real-terminal check, the adapter $TMUX picks,
- * video_decide once. Called after raw mode is on (the direct probe
- * needs it) and only once per run — a resize never re-decides.
+ * the env strings and the override strings, gathered here and handed
+ * to video_decide once. The terminal itself is never asked anything;
+ * the terminal's size is picked up separately, by the video output,
+ * at open and resize.
  */
 enum video_mode backend_decide_mode(void)
 {
@@ -203,11 +119,8 @@ enum video_mode backend_decide_mode(void)
 		.force_truecolor = getenv("DOOMT_TRUECOLOR"),
 		.force_ascii = getenv("DOOMT_ASCII"),
 	};
-	const char *tmux = getenv("TMUX");
 
-	return video_decide(&env,
-		isatty(STDIN_FILENO) && isatty(STDOUT_FILENO),
-		(tmux && *tmux) ? backend_probe_tmux : backend_probe_direct);
+	return video_decide(&env);
 }
 
 /* The video output's secret (deepening spec, Ticket 2): everything a
@@ -323,10 +236,10 @@ void DG_Init(void)
 		fprintf(stderr, "doomt: could not switch the terminal into raw mode\n");
 		exit(1);
 	}
-	/* Raw mode is on, so the decision can ask the terminal for
-	 * itself (GLOSSARY: "Mode decision"): one probe round or one
-	 * tmux query, once, then the video output opens with it —
-	 * wiping the startup messages before its first frame.
+	/* Raw mode is on; the decision itself only reads the
+	 * environment (GLOSSARY: "Mode decision"): one getenv ladder,
+	 * once, then the video output opens with it — wiping the
+	 * startup messages before its first frame.
 	 */
 	mode = backend_decide_mode();
 	screen = backend_video_open(mode, 1);

@@ -8,8 +8,8 @@
  *
  * It tracks press and release per key, which a terminal only gives you
  * in a few different shapes, so all are handled from the same
- * byte stream (distinguished by the byte stream itself, no capability
- * probe needed):
+ * byte stream (distinguished by the byte stream itself, no queries
+ * sent):
  *
  *   - Kitty keyboard protocol CSI u sequences (we request all-keys-as-
  *     codes with event types: press 1 / repeat 2 / release 3) — real

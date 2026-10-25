@@ -205,7 +205,7 @@ test:
 	sh tests/run.sh
 
 $(VIDEOTEST): tests/videotest.c backend/video.c backend/video.h \
-	backend/video_probe.h | $(BUILD)
+	| $(BUILD)
 	@echo '[Compiling $@]'
 	@$(CC) $(CPPFLAGS) $(CFLAGS) -Ibackend tests/videotest.c backend/video.c -o $@
 

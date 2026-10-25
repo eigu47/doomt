@@ -25,10 +25,9 @@
 typedef struct video_output video_output;
 
 /* The Mode decision, this backend's way (GLOSSARY: "Mode decision"):
- * gather the env strings, the real-terminal check, and the right
- * Capability probe adapter (tmux when $TMUX is set, the direct
- * XTGETTCAP poll otherwise), and call video_decide once. Call it after
- * raw mode is on — the probe needs raw mode — and only once per run.
+ * gather the env strings (TERM, COLORTERM, locale) and the override
+ * strings, and call video_decide once. The terminal itself is never
+ * asked anything; call it once per run.
  */
 enum video_mode backend_decide_mode(void);
 

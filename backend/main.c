@@ -62,8 +62,8 @@ static void print_usage(FILE *out)
 	fprintf(out, "Environment:\n");
 	fprintf(out, "  DOOMT_NOAUDIO=1    run without an audio device (silent)\n");
 	fprintf(out, "  DOOMT_TRUECOLOR=1  force the truecolor half-block render\n");
-	fprintf(out, "                     (override the detection when it cannot\n");
-	fprintf(out, "                     see your terminal — old tmux, for example)\n");
+	fprintf(out, "                     (override the detection when the env\n");
+	fprintf(out, "                     says nothing — tmux panes, for example)\n");
 	fprintf(out, "  DOOMT_ASCII=1      force the plain-ASCII render\n");
 }
 
@@ -93,8 +93,8 @@ static void paint_test_pattern(void)
 static int run_test_pattern(void)
 {
 	/* The same Mode decision the game makes (deepening spec,
-	 * Ticket 1): under the test runner there is no tty, so the
-	 * probe stays silent and the env floor stands.
+	 * Ticket 1): the env floor is read the same way under the
+	 * test runner as on a real tty.
 	 */
 	video_output *vo = backend_video_open(backend_decide_mode(), 0);
 

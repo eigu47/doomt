@@ -308,6 +308,17 @@ check "cache-home install succeeds without XDG_CACHE_HOME" test "$rc" -eq 0
 check "binary in ~/.cache/doomt under the fake HOME" \
 	test -x "$SANDBOX/home/.cache/doomt/doomt"
 check "WAD in ~/.cache/doomt" test -f "$SANDBOX/home/.cache/doomt/doom1.wad"
+# The default destination covers the source fallback too: engine tree
+# at <home>/src, binary at <home>/doomt (no dir overrides anywhere).
+out=$(run_install DOOMT_TEST_NO_PREBUILT=1 XDG_CACHE_HOME="$SANDBOX/cache2" \
+	DOOMT_BIN_DIR= DOOMT_DATA_DIR= DOOMT_SRC_DIR=); rc=$?
+check "cache-home source fallback succeeds" test "$rc" -eq 0
+check "fallback binary lands in the doomt home" \
+	test -x "$SANDBOX/cache2/doomt/doomt"
+check "fallback source tree lives in the doomt home" \
+	test -d "$SANDBOX/cache2/doomt/src"
+check "fallback WAD lands in the doomt home" \
+	test -f "$SANDBOX/cache2/doomt/doom1.wad"
 
 # --- scenario 7: release resolution failure --------------------------------------
 out=$(run_install DOOMT_TEST_NO_VERSION=1 DOOMT_VERSION=); rc=$?

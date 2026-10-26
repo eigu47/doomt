@@ -67,13 +67,7 @@ WAD_MD5_EXPECTED=${DOOMT_WAD_MD5:-f0cefca49926d00903cf57551d901abe}
 # (backend/main.c): XDG_CACHE_HOME wins, else ~/.cache/doomt. Evictable
 # by design: deleting the directory uninstalls the game, and the
 # one-liner repairs it.
-DATA_DIR=${DOOMT_DATA_DIR:-}
-if [ -z "$DATA_DIR" ] && [ -n "${XDG_CACHE_HOME:-}" ]; then
-	DATA_DIR="$XDG_CACHE_HOME/doomt"
-fi
-if [ -z "$DATA_DIR" ]; then
-	DATA_DIR="$HOME/.cache/doomt"
-fi
+DATA_DIR=${DOOMT_DATA_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/doomt}
 BIN_DIR=${DOOMT_BIN_DIR:-$DATA_DIR}
 SRC_DIR=${DOOMT_SRC_DIR:-$DATA_DIR/src}
 WAD_PATH="$DATA_DIR/$WAD_NAME"
@@ -309,7 +303,7 @@ fi
 # cache, ADR-0005) and the one-liner is the run command.
 
 if [ "${DOOMT_NO_LAUNCH:-}" = "1" ]; then
-	say "installed — run '$BIN_DIR/$PROJECT' to play"
+	say "installed — to play, re-run this installer (the binary is at $BIN_DIR/$PROJECT)"
 	exit 0
 fi
 
@@ -320,7 +314,7 @@ fi
 # The one-liner pipes this script, so stdin is the curl pipe, not the
 # terminal: hand the game the controlling terminal instead (story 8).
 ( exec 0</dev/tty ) 2>/dev/null || {
-	say "no terminal attached to this shell — install finished; run '$BIN_DIR/$PROJECT' to play"
+	say "no terminal attached to this shell — install finished; to play, re-run this installer"
 	exit 0
 }
 exec "$BIN_DIR/$PROJECT" "$@" < /dev/tty

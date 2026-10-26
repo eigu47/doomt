@@ -1,7 +1,7 @@
 #!/bin/sh
 # doomt installer — the one-liner's other half.
 #
-#   curl -fsSL https://raw.githubusercontent.com/eigu47/terminal-doom/master/install.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/eigu47/doomt/master/install.sh | bash
 #
 # What it does, announced in full before anything is downloaded:
 #   1. installs the doomt binary: a Prebuilt for your OS/arch is
@@ -45,7 +45,7 @@
 set -u
 
 PROJECT=doomt
-REPO=eigu47/terminal-doom
+REPO=eigu47/doomt
 
 # --- the Shareware WAD, pinned ----------------------------------------------
 #

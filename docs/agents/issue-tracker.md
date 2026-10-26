@@ -2,7 +2,7 @@
 
 Issues and specs for this repo live as markdown files in `.scratch/`.
 
-GitHub is used for Releases/Actions only, not for issue tracking; the remote (`eigu47/terminal-doom`) will be created later for the release pipeline. All issue tracking is local.
+GitHub is used for Releases/Actions only, not for issue tracking; the remote (`eigu47/doomt`) will be created later for the release pipeline. All issue tracking is local.
 
 ## Conventions
 

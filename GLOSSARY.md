@@ -6,7 +6,7 @@
 
 **doomt**:
 The command name and project name. Nothing lands on PATH (ADR-0005): the one-liner is the run command — re-running it launches the game; `doomt --controls` and `doomt --version` name the binary's flags directly.
-_Avoid_: tdoom, terminal-doom (repo name only), doom (clashes with other tools)
+_Avoid_: tdoom, terminal-doom (another project's name; our repo is eigu47/doomt), doom (clashes with other tools)
 
 **Terminal backend**:
 The platform layer implementing doomgeneric's four functions (draw frame, poll keys, sleep, time) using terminal I/O instead of SDL.

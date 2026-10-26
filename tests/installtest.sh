@@ -124,7 +124,7 @@ case "$url" in
 */releases/latest)
 	[ "${DOOMT_TEST_NO_VERSION:-0}" = 1 ] && fail
 	if printf '%s' "$w" | grep -q url_effective; then
-		printf '%s' "https://github.com/eigu47/terminal-doom/releases/tag/${DOOMT_TEST_TAG:-v9.9.9}"
+		printf '%s' "https://github.com/eigu47/doomt/releases/tag/${DOOMT_TEST_TAG:-v9.9.9}"
 	fi
 	exit 0 ;;
 */releases/download/*)

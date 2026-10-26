@@ -62,6 +62,13 @@ static double mean_square(const int16_t *buf, size_t frames)
 	return sum / (double)(frames * 2);
 }
 
+/* Milliseconds between two CLOCK_MONOTONIC samples. */
+static double elapsed_ms(struct timespec t0, struct timespec t1)
+{
+	return (double)(t1.tv_sec - t0.tv_sec) * 1000.0 +
+		(double)(t1.tv_nsec - t0.tv_nsec) / 1e6;
+}
+
 /* --- sfxpcm ------------------------------------------------------------------ */
 
 /* Build a DS lump around N source samples: the 8-byte header, the 16
@@ -560,18 +567,17 @@ static void *render_thread(void *arg)
 		/* 512 frames at 44100 is 11.6ms of audio; a render that
 		 * costs more than the buffer's worth of time glitches
 		 * the stream. */
-		double ms = (double)(t1.tv_sec - t0.tv_sec) * 1000.0 +
-			(double)(t1.tv_nsec - t0.tv_nsec) / 1e6;
+		double ms = elapsed_ms(t0, t1);
 		if (ms > s->max_render_ms)
 			s->max_render_ms = ms;
 		n++;
 		s->rendered = n;
-		/* Paced like a real callback: a device hands back
-		 * roughly every buffer's worth of time, so the thread
-		 * sleeps between renders instead of spinning unpaced.
-		 * An unpaced spinner wants the lock 100% of the time
-		 * and turns the engine-side checks below into a
-		 * scheduler lottery. */
+		/* Paced, not spun: the thread wants the lock only
+		 * between renders, not 100% of the time, so the
+		 * engine-side checks below measure lock health rather
+		 * than the scheduler's mood. (The exact cadence is
+		 * irrelevant — only the interleave matters, and a real
+		 * callback cadence also sleeps between renders.) */
 		nanosleep(&ts, NULL);
 	}
 	return (void *)n;
@@ -617,8 +623,7 @@ static void test_mix_threads(void)
 		if (i % 50 == 0)
 			mix_music_volume(m, 100);
 		clock_gettime(CLOCK_MONOTONIC, &t1);
-		double ms = (double)(t1.tv_sec - t0.tv_sec) * 1000.0 +
-			(double)(t1.tv_nsec - t0.tv_nsec) / 1e6;
+		double ms = elapsed_ms(t0, t1);
 		if (ms > max_call_ms)
 			max_call_ms = ms;
 	}
@@ -626,15 +631,16 @@ static void test_mix_threads(void)
 	pthread_join(th, &frames);
 
 	check((long)frames > 0, "mix: the callback thread renders");
-	/* The check measures how long ONE engine-side call can wait:
-	 * clock around each start/param/stop iteration and keep the
-	 * max. A lock-ordering stall is unbounded — it hangs the test
-	 * outright or blows any per-call budget — so a generous cap
-	 * (250ms against a lock held for microseconds) fails a stall
-	 * immediately, while scheduling noise on a loaded box moves a
-	 * single call by only a few milliseconds. The old form — wall
-	 * time of all 300 calls against one 30 s budget — measured
-	 * the scheduler's mood instead: whether an unpaced render
+	/* The check measures how long ONE engine-side iteration can
+	 * wait: clock around each start/param/stop iteration and keep
+	 * the max. A lock-ordering stall is unbounded — it hangs the
+	 * test outright or blows any per-iteration budget — so a
+	 * generous cap (250ms against a lock held for microseconds)
+	 * fails a stall immediately, while scheduling noise on a
+	 * loaded box moves a single iteration by only a few
+	 * milliseconds. The old form — wall time of all 300
+	 * iterations against one 30 s budget — measured the
+	 * scheduler's mood instead: whether the (now paced) render
 	 * thread hogged the lock between calls, tripping the budget
 	 * in 2 of 5 runs while the same binary finished in ~5 s when
 	 * the draws went its way. */

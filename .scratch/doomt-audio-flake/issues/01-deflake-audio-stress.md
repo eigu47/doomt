@@ -28,3 +28,11 @@ lock-ordering stall is unbounded and must still fail immediately. No
 - The engine-side loop clocks around each of the 300 start/param/stop iterations and keeps the max; the check is now `max_call_ms < 250.0`. The 250 ms cap sits far above what a few scheduler timeslices can cost against a lock held for microseconds, while a real lock-ordering stall — being unbounded — still hangs the test or trips the cap immediately. The 30 s wall-time measurement and its budget-rationale comment are gone.
 - `mix: no render call overruns its buffer's worth of time` (render-side 50 ms cap) is byte-identical; pacing only affects the gaps *between* renders, not the per-render timing it measures.
 - Acceptance: 10/10 isolated audiotest runs green at 1.33–1.61 s each (previously ~4.7 s best case, ~36 s worst case); the run-to-run spread is gone. Full `make test` green end to end.
+
+**Review-fix pass (2026-10-26, agent):**
+
+- The budget comment now says "one engine-side iteration (start/param/stop)" rather than "one call" — the clock wraps each of the 300 iterations, which the spec's own parenthetical sanctions and which can only make the measurement more conservative.
+- The pacing comment no longer claims device-buffer fidelity (the sleep is 1 ms, the buffer ~11.6 ms); it states the actual point — the thread wants the lock only between renders, and only the interleave is under test.
+- Duplicated the timespec→ms delta twice in one file, so it's extracted to an `elapsed_ms(t0, t1)` helper (used by both `render_thread` and the engine-side loop; the pre-existing variant in `videotest.c` is out of scope for this ticket).
+- Re-verified: audiotest 5/5 green at 1.40–1.54 s; full `make test` green.
+- Left alone (standards review, judgement): the shared `{ 0, 1000000 }` literal (two sites, tiny); the `Status: resolved` label, which follows the wayfinding convention and the precedent in `doomt-env-decision` — a candidate tidy-up for `triage-labels.md` someday, not this ticket.

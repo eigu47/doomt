@@ -1,7 +1,7 @@
 #!/bin/sh
 # doomt installer — the one-liner's other half.
 #
-#   curl -fsSL https://raw.githubusercontent.com/eigu47/doomt/master/install.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/eigu47/doomt/main/install.sh | bash
 #
 # What it does, announced in full before anything is downloaded:
 #   1. installs the doomt binary: a Prebuilt for your OS/arch is

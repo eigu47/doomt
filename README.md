@@ -4,7 +4,7 @@ The actual 1993 id Software Doom engine, rendered in truecolor half-blocks in yo
 with sound and OPL music. One command to install — no dependencies, no build system, no WAD hunt.
 
 ```
-curl -fsSL https://raw.githubusercontent.com/eigu47/doomt/master/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/eigu47/doomt/main/install.sh | bash
 ```
 
 The installer downloads a ~4 MB Prebuilt for your platform and the free shareware

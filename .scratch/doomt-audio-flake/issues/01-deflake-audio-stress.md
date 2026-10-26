@@ -1,0 +1,22 @@
+# 01: Deflake the audiotest stress stall check
+
+**What to build:** Rework `tests/audiotest.c`'s "mix: engine-side calls
+never stall on the callback" check so it measures lock health, not the
+scheduler's mood: pace the render thread (sleep between renders instead of
+spinning unpaced) and assert on the maximum single engine-side call latency
+across the 300 iterations instead of total loop wall time. A real
+lock-ordering stall is unbounded and must still fail immediately. No
+`mix.c` changes.
+
+**Blocked by:** None (can start immediately).
+
+**Status:** ready-for-agent
+
+- [ ] The stress render thread is paced (bounded sleep between renders, no unpaced spin).
+- [ ] The stall check keeps a max single-call latency across the 300 start/params/stop iterations and fails on a pathological per-call budget; the "never stall" intent (an unbounded hang cannot pass) survives.
+- [ ] `mix: no render call overruns its buffer's worth of time` untouched.
+- [ ] The budget comment in the test is rewritten to describe the new measurement (the old 30 s wall-time rationale is gone with the wall-time check).
+- [ ] audiotest passes 10/10 isolated runs on a previously-failing box; whole-binary runtime stops being bimodal (~5 s, never ~36 s).
+- [ ] Full `make test` green.
+
+## Comments

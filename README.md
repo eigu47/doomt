@@ -14,9 +14,12 @@ The installer downloads the right Prebuilt (~4 MB, sub-10s to play) for
 your platform, the free shareware WAD (~4.2 MB), and launches the game.
 If no Prebuilt matches your machine, it compiles from source instead
 (needs a C compiler — see [Building from source](#building-from-source)).
-Everything installs inside your home directory: no `sudo`, no package
-manager. Re-running the installer is safe — it repairs instead of
-duplicating.
+Everything installs into the **doomt home**: `~/.cache/doomt` (or
+`$XDG_CACHE_HOME/doomt`), an XDG-cache tree holding the binary, the WAD,
+and the build sources. All of it is evictable — deleting the directory
+uninstalls the game, and re-running the one-liner repairs it. Re-running
+is also how you play again: a cache hit launches instantly. No `sudo`, no
+package manager, no PATH changes — install and play are the same command.
 
 ## Platforms
 
@@ -99,13 +102,14 @@ stack.
 ## The WAD
 
 The installer auto-downloads the **Shareware WAD** (`doom1.wad`, v1.9 —
-id Software's freely redistributable episode-one data file, ~4.2 MB) to
-`~/.local/share/doomt/`, verified against the canonical checksum
+id Software's freely redistributable episode-one data file, ~4.2 MB) into
+the doomt home (`~/.cache/doomt/`, or `$XDG_CACHE_HOME/doomt` when set),
+verified against the canonical checksum
 (md5 `f0cefca49926d00903cf57551d901abe`). It is downloaded once and
-reused on re-runs. Owners of the full game: set `DOOMWADDIR` to your
-WAD directory (e.g. `export DOOMWADDIR=~/games/doom` in your shell
-profile) and doomt plays your WAD — the auto-downloaded shareware file
-never shadows it.
+reused on re-runs; clearing your cache re-downloads it. Owners of the
+full game: set `DOOMWADDIR` to your WAD directory (e.g.
+`export DOOMWADDIR=~/games/doom` in your shell profile) and doomt plays
+your WAD — the auto-downloaded shareware file never shadows it.
 
 ## Building from source
 

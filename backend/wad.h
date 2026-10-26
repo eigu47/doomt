@@ -15,7 +15,7 @@
 
 /* The search stages, in order. NULL or empty skips a stage. */
 struct wad_search {
-	const char *data_dir;   /* the per-user data dir the installer uses */
+	const char *data_dir;   /* the doomt home, where the installer puts everything */
 	const char *doomwaddir; /* $DOOMWADDIR (set wins over data_dir) */
 	const char *cwd;        /* the engine's default search dir, "." */
 };

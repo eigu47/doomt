@@ -14,7 +14,7 @@
 #     protocol popped)
 #
 # Needs a WAD (the Shareware WAD): pass its directory as DOOMWADDIR or
-# place doom1.wad in ~/.local/share/doomt/. Without one, the no-WAD
+# place doom1.wad in ~/.cache/doomt/. Without one, the no-WAD
 # flow still runs (controls screen + doomt's missing-WAD error) and
 # the playable checks are skipped with a note.
 #
@@ -64,6 +64,9 @@ class Game:
         env = dict(os.environ)
         if data_home is not None:
             env["HOME"] = data_home
+            # Hermetic sandbox: the tester's own XDG cache home must
+            # not override the HOME the flows pin the doomt home to.
+            env.pop("XDG_CACHE_HOME", None)
         # The WAD stages under test are exactly what we say they are.
         if doomwaddir is not None:
             env["DOOMWADDIR"] = doomwaddir
@@ -123,8 +126,9 @@ def find_wad():
     d = os.environ.get("DOOMWADDIR")
     if d and os.path.exists(os.path.join(d, "doom1.wad")):
         return os.path.join(d, "doom1.wad")
-    home = os.path.expanduser("~")
-    p = os.path.join(home, ".local/share/doomt/doom1.wad")
+    xdg = os.environ.get("XDG_CACHE_HOME")
+    base = xdg if xdg else os.path.join(os.path.expanduser("~"), ".cache")
+    p = os.path.join(base, "doomt/doom1.wad")
     return p if os.path.exists(p) else None
 
 def picture_changed(before, after):
@@ -179,7 +183,7 @@ def test_no_wad_flow():
     check(b"Press Enter to play" in g.out,
         "first launch shows the controls screen")
     g.send(b"\n", 2.0)
-    marker = os.path.join(home, ".local/share/doomt/controls-shown")
+    marker = os.path.join(home, ".cache/doomt/controls-shown")
     check(os.path.exists(marker),
         "the controls screen leaves its first-launch marker")
     exited = g.wait_exit(10.0)
@@ -242,7 +246,7 @@ def test_data_dir_flow(wad):
     """The data-dir stage (ticket 04): the WAD the installer downloads
     is found with no DOOMWADDIR and no -iwad."""
     home = tempfile.mkdtemp(prefix="doomt-pty-")
-    datadir = os.path.join(home, ".local/share/doomt")
+    datadir = os.path.join(home, ".cache/doomt")
     os.makedirs(datadir, exist_ok=True)
     shutil.copy(wad, os.path.join(datadir, "doom1.wad"))
     g = Game(data_home=home)
@@ -338,7 +342,7 @@ def main():
         test_env_detection_flow(wad)
     else:
         skip("playable pty flow (no WAD found: set DOOMWADDIR or put "
-             "doom1.wad in ~/.local/share/doomt/)")
+             "doom1.wad in ~/.cache/doomt/)")
 
     print()
     if fails > 0:

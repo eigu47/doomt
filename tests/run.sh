@@ -156,7 +156,8 @@ contract_suite audio build/audiotest
 # rendered for real. Several WAD names are probed — the Shareware WAD
 # is the expected one, but a full game's WAD carries the same data.
 for name in doom1.wad doom.wad doom2.wad freedoom1.wad; do
-  for wad in "$HOME/.local/share/doomt/$name" \
+  for wad in "${XDG_CACHE_HOME:-$HOME/.cache}/doomt/$name" \
+	"$HOME/.local/share/doomt/$name" \
 	"${DOOMWADDIR:-}/$name" "$name"; do
     if [ -f "$wad" ]; then
       if out=$(./build/audiotest "$wad" 2>&1); then

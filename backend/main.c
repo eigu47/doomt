@@ -119,20 +119,20 @@ static int run_test_pattern(void)
  *
  * Shown at first launch (story 23): plain terminal text in cooked mode,
  * before the engine starts, waiting on Enter. "First launch" is a marker
- * file in the game's data directory (the same directory the installer
- * uses, spec: WAD handling); if the marker cannot be written the screen
- * simply shows again next time rather than blocking play.
+ * file in the doomt home (the same XDG-cache directory the installer
+ * uses, ADR-0005; spec: WAD handling); if the marker cannot be written
+ * the screen simply shows again next time rather than blocking play.
  */
 
 static void doomt_data_dir(char *out, size_t cap)
 {
-	const char *xdg = getenv("XDG_DATA_HOME");
+	const char *xdg = getenv("XDG_CACHE_HOME");
 	const char *home = getenv("HOME");
 
 	if (xdg && *xdg)
 		snprintf(out, cap, "%s/doomt", xdg);
 	else if (home && *home)
-		snprintf(out, cap, "%s/.local/share/doomt", home);
+		snprintf(out, cap, "%s/.cache/doomt", home);
 	else
 		out[0] = '\0';
 }

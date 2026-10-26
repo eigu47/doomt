@@ -10,20 +10,28 @@
 #      release tag and the Doom engine at the pinned upstream commit
 #      (the Makefile owns the pin; this script never duplicates it),
 #      then compiles everything with the system C compiler.
+#      The binary goes into the doomt home (ADR-0005): one XDG-cache
+#      directory holding the install and all data, never a bin dir on
+#      your PATH — the one-liner is the run command.
 #   2. downloads the freely redistributable Shareware WAD
-#      (doom1.wad, episode one only) into the per-user data directory.
+#      (doom1.wad, episode one only) into the doomt home.
 #   3. launches the game.
 #
-# Guarantees (spec, installer + ADR-0002): idempotent (re-runs repair
-# instead of duplicating), no sudo, no package-manager calls, nothing
-# written outside your home directory.
+# Guarantees (spec, installer + ADR-0002 + ADR-0005): idempotent
+# (re-runs repair instead of duplicating), no sudo, no package-manager
+# calls, and everything it writes goes into the doomt home — one
+# evictable XDG-cache tree; removing it uninstalls the game.
 #
 # Environment overrides (all optional):
 #   DOOMT_VERSION    install this release tag instead of the latest
 #                    (e.g. v0.1.0); also how tests pin the version
-#   DOOMT_BIN_DIR    where the binary goes (default ~/.local/bin)
-#   DOOMT_DATA_DIR   where the WAD goes (default matches the backend:
-#                    $XDG_DATA_HOME/doomt or ~/.local/share/doomt)
+#   DOOMT_BIN_DIR    where the binary goes
+#                    (default: inside the doomt home)
+#   DOOMT_DATA_DIR   the doomt home: binary, WAD, and source-fallback
+#                    tree all live here (default matches the backend:
+#                    $XDG_CACHE_HOME/doomt or ~/.cache/doomt)
+#   DOOMT_SRC_DIR    where the source fallback fetches and builds
+#                    (default the doomt home's src/ subdirectory)
 #   DOOMT_SOURCE_URL where the source tarball for the fallback build
 #                    comes from (default this repo at DOOMT_VERSION)
 #   DOOMT_NO_LAUNCH  set to 1 to skip launching the game at the end
@@ -54,16 +62,19 @@ WAD_SIZE_EXPECTED=${DOOMT_WAD_SIZE:-4196020}
 WAD_MD5_EXPECTED=${DOOMT_WAD_MD5:-f0cefca49926d00903cf57551d901abe}
 
 # --- destinations ------------------------------------------------------------
-# Same data-dir rule as the backend (backend/main.c): XDG_DATA_HOME
-# wins, else ~/.local/share/doomt.
-BIN_DIR=${DOOMT_BIN_DIR:-$HOME/.local/bin}
+# The doomt home (ADR-0005): one XDG-cache directory — binary, WAD, and
+# the source-fallback tree all live inside it. Same rule as the backend
+# (backend/main.c): XDG_CACHE_HOME wins, else ~/.cache/doomt. Evictable
+# by design: deleting the directory uninstalls the game, and the
+# one-liner repairs it.
 DATA_DIR=${DOOMT_DATA_DIR:-}
-if [ -z "$DATA_DIR" ] && [ -n "${XDG_DATA_HOME:-}" ]; then
-	DATA_DIR="$XDG_DATA_HOME/doomt"
+if [ -z "$DATA_DIR" ] && [ -n "${XDG_CACHE_HOME:-}" ]; then
+	DATA_DIR="$XDG_CACHE_HOME/doomt"
 fi
 if [ -z "$DATA_DIR" ]; then
-	DATA_DIR="$HOME/.local/share/doomt"
+	DATA_DIR="$HOME/.cache/doomt"
 fi
+BIN_DIR=${DOOMT_BIN_DIR:-$DATA_DIR}
 SRC_DIR=${DOOMT_SRC_DIR:-$DATA_DIR/src}
 WAD_PATH="$DATA_DIR/$WAD_NAME"
 
@@ -219,8 +230,9 @@ if [ "${DOOMT_NO_LAUNCH:-}" != "1" ]; then
 else
 	echo "  3. skip launching (DOOMT_NO_LAUNCH is set)"
 fi
-echo "everything lands inside your home directory; nothing needs sudo and no"
-echo "package manager is touched."
+echo "everything lands in the doomt home ($DATA_DIR) — an XDG-cache tree:"
+echo "no sudo, no package manager, nothing written outside that tree, and"
+echo "deleting it uninstalls the game."
 echo ""
 
 # --- step 1: the binary -------------------------------------------------------
@@ -293,10 +305,8 @@ else
 fi
 
 # --- step 3: launch -------------------------------------------------------------
-case ":$PATH:" in
-*":$BIN_DIR:"*) ;;
-*) warn "note: $BIN_DIR is not on your PATH — add 'export PATH=\"$BIN_DIR:\$PATH\"' to your shell profile to run 'doomt'" ;;
-esac
+# No PATH note: by default the binary lives in the doomt home (the XDG
+# cache, ADR-0005) and the one-liner is the run command.
 
 if [ "${DOOMT_NO_LAUNCH:-}" = "1" ]; then
 	say "installed — run '$BIN_DIR/$PROJECT' to play"

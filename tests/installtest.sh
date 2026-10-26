@@ -12,6 +12,8 @@
 #   - corrupt-WAD repair: a bad WAD is deleted and re-verified
 #   - Prebuilt 404 → source fallback compiles and installs
 #   - Prebuilt 404 + no compiler → fails before downloading anything
+#   - default destinations: the doomt home (XDG cache) with and without
+#     XDG_CACHE_HOME
 #   - release resolution failure → precise message, DOOMT_VERSION escape
 #   - install.sh syntax parses (sh -n)
 #
@@ -79,8 +81,10 @@ tar -czf "$FIXTURES/src.tar.gz" -C "$FIXTURES" repo
 # the real shareware WAD when one is around, else a generated stub
 # whose size/md5 are handed to the installer via DOOMT_WAD_*.
 mkdir -p "$FIXTURES/deb/doom-wad-shareware-1.9.fixed"
-if [ -f "$HOME/.local/share/doomt/doom1.wad" ]; then
-	cp "$HOME/.local/share/doomt/doom1.wad" \
+REAL_WAD="${XDG_CACHE_HOME:-$HOME/.cache}/doomt/doom1.wad"
+[ -f "$REAL_WAD" ] || REAL_WAD="$HOME/.local/share/doomt/doom1.wad"
+if [ -f "$REAL_WAD" ]; then
+	cp "$REAL_WAD" \
 		"$FIXTURES/deb/doom-wad-shareware-1.9.fixed/doom1.wad"
 	WAD_SIZE=4196020
 	WAD_MD5=f0cefca49926d00903cf57551d901abe
@@ -288,7 +292,24 @@ else
 	ok "no-compiler failure happens before the source download"
 fi
 
-# --- scenario 6: release resolution failure --------------------------------------
+# --- scenario 6: default destinations (the doomt home / XDG cache) ----------------
+# With no dir overrides at all, everything lands in the doomt home: the
+# XDG cache. XDG_CACHE_HOME wins; its absence falls back to ~/.cache/doomt.
+out=$(run_install XDG_CACHE_HOME="$SANDBOX/cache" \
+	DOOMT_BIN_DIR= DOOMT_DATA_DIR= DOOMT_SRC_DIR=); rc=$?
+check "cache-home install succeeds" test "$rc" -eq 0
+check "binary installed in the doomt home (XDG cache)" \
+	test -x "$SANDBOX/cache/doomt/doomt"
+check "WAD in the doomt home (XDG cache)" \
+	test -f "$SANDBOX/cache/doomt/doom1.wad"
+out=$(run_install XDG_CACHE_HOME= \
+	DOOMT_BIN_DIR= DOOMT_DATA_DIR= DOOMT_SRC_DIR=); rc=$?
+check "cache-home install succeeds without XDG_CACHE_HOME" test "$rc" -eq 0
+check "binary in ~/.cache/doomt under the fake HOME" \
+	test -x "$SANDBOX/home/.cache/doomt/doomt"
+check "WAD in ~/.cache/doomt" test -f "$SANDBOX/home/.cache/doomt/doom1.wad"
+
+# --- scenario 7: release resolution failure --------------------------------------
 out=$(run_install DOOMT_TEST_NO_VERSION=1 DOOMT_VERSION=); rc=$?
 check "release-resolution failure exits nonzero" test "$rc" -ne 0
 if printf '%s\n' "$out" | grep -q 'DOOMT_VERSION'; then

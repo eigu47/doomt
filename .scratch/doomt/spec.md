@@ -27,7 +27,7 @@ A terminal user wants to play the real Doom — the actual 1993 id Software game
 
 ### Game data
 
-9. As a user who doesn't own Doom, I want the installer to auto-download the Shareware WAD to a per-user data directory, so that I need nothing else to play episode one.
+9. As a user who doesn't own Doom, I want the installer to auto-download the Shareware WAD into the doomt home, so that I need nothing else to play episode one.
 10. As a Doom owner, I want to point the `DOOMWADDIR` environment variable at my own WAD collection, so that I can play my full game and mods.
 11. As a user on a metered connection, I want the WAD downloaded only once and reused, so that re-installing doesn't re-download data.
 12. As a user with a corrupt or missing WAD, I want a precise error naming the file, its expected state, and how to fix it, so that I can recover without reading source.
@@ -80,8 +80,8 @@ A terminal user wants to play the real Doom — the actual 1993 id Software game
 - **Input**: raw-mode keyboard via termios; WASD/arrows/Space/Ctrl/E/Shift/1–7/Escape as above; terminal escape sequences parsed with press/release tracking and auto-repeat disambiguation. Mouse aiming is explicitly not supported (terminal mouse is unsuitable for turning); the original's mouse support does not transfer.
 - **Audio — SFX**: miniaudio compiled in; Doom's PCM sound effects are mixed through a single audio stream. No music soundfonts ever.
 - **Audio — music**: OPL music via a single-file OPL chip emulator (Nuked-OPL3) parsing Doom's MUS format, rendered into the same audio stream; ships with a flag to disable music. SFX and music are both implemented, and no external synthesizer is used.
-- **WAD handling**: installer downloads the Shareware WAD to `~/.local/share/doomt/`; the game checks a set `DOOMWADDIR` first (an explicit pointer at a WAD collection is user intent and must not be shadowed by the auto-download — story 10), then the user data directory, then the standard Doom WAD search behavior inherited from the engine.
-- **Installer**: POSIX shell; order of preference is Prebuilt download → Source fallback (download engine at Engine pin + compile with system `cc`). Idempotent; installs the binary to a per-user bin directory; launches the game at the end. Downloads are explained up front. No `sudo`, no package-manager calls, ever.
+- **WAD handling**: installer downloads the Shareware WAD into the doomt home (`$XDG_CACHE_HOME/doomt`, else `~/.cache/doomt` — ADR-0005); the game checks a set `DOOMWADDIR` first (an explicit pointer at a WAD collection is user intent and must not be shadowed by the auto-download — story 10), then the doomt home, then the standard Doom WAD search behavior inherited from the engine.
+- **Installer**: POSIX shell; order of preference is Prebuilt download → Source fallback (download engine at Engine pin + compile with system `cc`). Idempotent; installs the binary into the doomt home — one XDG-cache tree holding binary, WAD, and source-fallback sources; nothing lands on PATH or a bin directory (ADR-0005); launches the game at the end. Downloads are explained up front. No `sudo`, no package-manager calls, ever.
 - **CI/releases**: GitHub Actions builds on tag for Linux x86_64, Linux aarch64, and macOS (arm64 + x86_64 as runners allow) and attaches Prebuilts to the Release. Windows has no native target; WSL is the documented path (Linux prebuilts cover it).
 - **Licensing**: GPL-2.0 for the whole project, inherited from the Doom engine lineage.
 - **Naming**: command and project are `doomt` (per the glossary; avoid `doom`, `tdoom`, `terminal-doom` — the last is another existing project's name).
@@ -106,6 +106,6 @@ A terminal user wants to play the real Doom — the actual 1993 id Software game
 
 ## Further Notes
 
-- Design provenance: every decision above was settled by interview in this session and recorded as ADRs 0001–0003 and `GLOSSARY.md`; the reference-project study (doomgeneric, doom-ascii, terminal-doom, kitty-doom, Chocolate Doom) lives in `docs/references.md`.
+- Design provenance: every decision above was settled by interview in this session and recorded as ADRs 0001–0005 (0005: the doomt home replaces the bin-dir + data-dir install) and `GLOSSARY.md`; the reference-project study (doomgeneric, doom-ascii, terminal-doom, kitty-doom, Chocolate Doom) lives in `docs/references.md`.
 - The novel contribution vs. existing projects is the distribution half: one-line install, prebuilt-first, auto-WAD, and terminal OPL music (no terminal Doom project currently ships music).
 - Performance expectations from the design phase: prebuilt install ≈ 4MB download, sub-10s to play; Source fallback ≈ 6MB + 5–15s compile on a modern machine.

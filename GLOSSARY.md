@@ -1,11 +1,11 @@
 # doomt
 
-`doomt` runs the real Doom engine inside a terminal: one `curl | bash` line installs a prebuilt binary (source fallback), downloads the shareware WAD, and plays with ANSI truecolor rendering.
+`doomt` runs the real Doom engine inside a terminal: one `curl | bash` line installs a Prebuilt (Source fallback otherwise) into the doomt home, downloads the Shareware WAD, and plays with ANSI truecolor rendering.
 
 ## Language
 
 **doomt**:
-The command name and project name. Users run `doomt` after install.
+The command name and project name. Nothing lands on PATH (ADR-0005): the one-liner is the run command — re-running it launches the game; `doomt --controls` and `doomt --version` name the binary's flags directly.
 _Avoid_: tdoom, terminal-doom (repo name only), doom (clashes with other tools)
 
 **Terminal backend**:
@@ -27,8 +27,12 @@ The installer path when no Prebuilt matches the platform: download the engine co
 The specific upstream doomgeneric commit the installer downloads. Floating upstream would let upstream changes break installs.
 _Avoid_: version pinning of the WAD (the WAD is data, never versioned with the engine)
 
+**doomt home**:
+The single per-user directory holding the whole install and all data — binary, Shareware WAD, source-fallback tree, controls marker: `$XDG_CACHE_HOME/doomt`, else `~/.cache/doomt`. An XDG-cache tree by convention: evictable by any cache cleaner; deleting it uninstalls the game, and the installer repairs it. The one-liner is the run command; nothing lands on PATH.
+_Avoid_: bin dir, install directory, data dir / per-user data directory (the old two-location model the cache home replaced)
+
 **Shareware WAD**:
-`doom1.wad`, the freely redistributable Doom episode 1 data file (~3.5MB), auto-downloaded at install time to `~/.local/share/doomt/`.
+`doom1.wad`, the freely redistributable Doom episode 1 data file (~3.5MB), auto-downloaded at install time into the doomt home and verified against the canonical checksum.
 _Avoid_: ROM, game data
 
 **OPL music**:
@@ -40,7 +44,7 @@ The one audio stream the whole game plays through: miniaudio's device callback p
 _Avoid_: sound server, audio backend (that's miniaudio, the compiled-in library)
 
 **Controls screen**:
-The key-layout help shown once at first launch (a marker file in the game's data directory records having seen it), before the engine starts, waiting on Enter. Also available with `doomt --controls`.
+The key-layout help shown once at first launch (a marker file in the doomt home records having seen it), before the engine starts, waiting on Enter. Also available with `doomt --controls`.
 _Avoid_: tutorial, splash screen
 
 **Kitty keyboard protocol**:

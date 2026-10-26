@@ -1,4 +1,7 @@
-/* video.c — the pure video half of the Terminal backend. See video.h. */
+/* video.c — the pure video half of the Terminal backend, plus the one
+ * Mode decision (deepening spec, Ticket 1). See video.h for the
+ * contract.
+ */
 
 #include "video.h"
 
@@ -23,8 +26,19 @@ static int contains_ci(const char *haystack, const char *needle)
 	return 0;
 }
 
-enum video_mode video_detect_mode(const char *term, const char *colorterm,
-	const char *locale)
+/* A locale's Unicode-ness (1/0): the half-block glyph needs UTF-8. */
+static int video_locale_unicode(const char *locale)
+{
+	return contains_ci(locale, "utf-8") || contains_ci(locale, "utf8");
+}
+
+/* The env floor of the decision (GLOSSARY: "Mode decision"): which
+ * rendering mode the terminal gets, decided purely from its
+ * environment — TERM, COLORTERM, and the character-encoding locale the
+ * caller picked (LC_ALL, else LC_CTYPE, else LANG).
+ */
+static enum video_mode video_detect_mode(const char *term,
+	const char *colorterm, const char *locale)
 {
 	int truecolor = contains_ci(colorterm, "truecolor")
 		|| contains_ci(colorterm, "24bit")
@@ -37,217 +51,43 @@ enum video_mode video_detect_mode(const char *term, const char *colorterm,
 		return VIDEO_MODE_HALFBLOCK;
 	/* The middle tier (ticket 08): everywhere a 256color-style TERM
 	 * is advertised — tmux-256color panes, ssh sessions — the same
-	 * half-block layout runs on the palette with no probe needed.
+	 * half-block layout runs on the palette straight from the TERM.
 	 */
 	if (unicode && contains_ci(term, "256color"))
 		return VIDEO_MODE_256;
 	return VIDEO_MODE_ASCII;
 }
 
-int video_locale_unicode(const char *locale)
-{
-	return contains_ci(locale, "utf-8") || contains_ci(locale, "utf8");
-}
-
-/* --- Probe replies (tickets 07/08) --------------------------------------------
- *
- * The XTGETTCAP answer for a name arrives as a complete DCS reply:
- *
- *   \033P 1 + r <name>=<value> [ ; ... ] \033\\    known (status 1)
- *   \033P 0 + r <name> [ ; ... ] \033\\            unknown (status 0)
- *
- * Names and values are uppercase hex-encoded ASCII; RGB is the XTGETTCAP
- * spelling of direct color (xterm, foot, ghostty answer the bits per
- * channel, "8"), Tc is the tmux-convention boolean, and Co is the color
- * count ("256" claims the middle tier). Terminals differ in reply shape —
- * xterm batches all names into one reply (and stops at the first
- * unknown), kitty and foot answer one reply per name — so every
- * complete reply in the buffer is parsed by name, never by position.
- *
- * RGB is queried before Tc for a reason: xterm echoes an unknown name
- * without a value, which a valueless parse reads as a boolean yes —
- * harmless only when the RGB answer that precedes it already said yes.
+/* A forcing override is set: nonempty and not the documented off
+ * spelling "0".
  */
-
-static int hexval(unsigned char c)
+static int forced(const char *s)
 {
-	if (c >= '0' && c <= '9')
-		return c - '0';
-	if (c >= 'a' && c <= 'f')
-		return c - 'a' + 10;
-	if (c >= 'A' && c <= 'F')
-		return c - 'A' + 10;
-	return -1;
+	return s && *s && strcmp(s, "0") != 0;
 }
 
-/* Hex-decode in place, up to cap bytes; the decoded length is returned,
- * -1 when the run is not valid hex (odd length or a stray character).
+/* The one Mode decision (GLOSSARY: "Mode decision"): the
+ * DOOMT_TRUECOLOR/DOOMT_ASCII override applied once, first — a forced
+ * answer is final — then the env floor. The environment is never
+ * asked anything (doomt-env-decision spec): no query bytes, no
+ * window, no adapter.
  */
-static int hex_decode(const unsigned char *src, size_t n,
-	unsigned char *dst, size_t cap)
+enum video_mode video_decide(const struct video_env *env)
 {
-	size_t i, o;
+	/* DOOMT_TRUECOLOR / DOOMT_ASCII force the mode regardless. The
+	 * detection only trusts what the environment *says*; inside
+	 * tmux (which drops COLORTERM in panes) a truecolor-capable
+	 * setup looks like a plain one, so a manual override is the
+	 * honest fix — the terminal either paints it or shows garbage.
+	 * "0" is the documented spelling for "not set".
+	 */
+	if (forced(env->force_truecolor))
+		return VIDEO_MODE_HALFBLOCK;
+	if (forced(env->force_ascii))
+		return VIDEO_MODE_ASCII;
 
-	if (n % 2 != 0 || n / 2 > cap)
-		return -1;
-	for (i = 0, o = 0; i < n; i += 2, o++) {
-		int hi = hexval(src[i]), lo = hexval(src[i + 1]);
-
-		if (hi < 0 || lo < 0)
-			return -1;
-		dst[o] = (unsigned char)(hi << 4 | lo);
-	}
-	return (int)(n / 2);
-}
-
-/* A yes sets its dimension permanently; a no fills only an unknown
- * slot (per-name replies arrive in any order — kitty and foot answer
- * RGB, Co and an unknown Tc separately).
- */
-static void probe_claim(int *dimension, int verdict)
-{
-	if (verdict > 0)
-		*dimension = 1;
-	else if (verdict == 0 && *dimension == VIDEO_PROBE_UNKNOWN)
-		*dimension = 0;
-}
-
-/* Decimal value of an ASCII digit run, -1 on overflow/none. */
-static int decimal_of(const unsigned char *s, size_t n)
-{
-	long v = 0;
-	size_t i;
-
-	if (n == 0 || n > 9)
-		return -1;
-	for (i = 0; i < n; i++) {
-		if (s[i] < '0' || s[i] > '9')
-			return -1;
-		v = v * 10 + (s[i] - '0');
-	}
-	return (int)v;
-}
-
-/* One complete DCS +r reply, accumulated into the probe verdicts.
- * Status 0 answers "unknown name": xterm echoes the requested names
- * without values, so a valueless pair only means a boolean yes when
- * the status says the name was known (1).
- */
-static void parse_reply_truecolor(int status, const unsigned char *p,
-	size_t n, struct video_probe *acc)
-{
-	/* Pairs: hexname[=hexvalue], ';'-separated, inside one reply. */
-	unsigned char name[16];
-	unsigned char value[32];
-	size_t i = 0;
-
-	while (i < n) {
-		size_t name_start = i, value_start, name_len, value_len;
-
-		while (i < n && p[i] != '=' && p[i] != ';')
-			i++;
-		name_len = i - name_start;
-		int decoded_len = hex_decode(p + name_start, name_len,
-			name, sizeof(name));
-		if (decoded_len <= 0)
-			goto next; /* not valid hex: noise, not a name */
-		int rgb = decoded_len == 3 && memcmp(name, "RGB", 3) == 0;
-		int tc = decoded_len == 2 && memcmp(name, "Tc", 2) == 0;
-		int co = decoded_len == 2 && memcmp(name, "Co", 2) == 0;
-
-		if (status == '0') {
-			/* "Unknown name": the terminal implements
-			 * XTGETTCAP but reports nothing for this cap,
-			 * so no tier is claimed by the probe.
-			 */
-			if (rgb || tc)
-				probe_claim(&acc->truecolor, 0);
-			else if (co)
-				probe_claim(&acc->colors256, 0);
-		} else if (i < n && p[i] == '=') {
-			value_start = ++i;
-			while (i < n && p[i] != ';')
-				i++;
-			value_len = hex_decode(p + value_start,
-				i - value_start, value, sizeof(value));
-			if (value_len > 0) {
-				if (rgb || tc)
-					probe_claim(&acc->truecolor,
-						value_len != 1 ||
-						value[0] != '0');
-				else if (co) {
-					int n_colors = decimal_of(value,
-						(size_t)value_len);
-
-					if (n_colors >= 0)
-						probe_claim(&acc->colors256,
-							n_colors >= 256);
-				}
-			} else if (value_len == 0) {
-				/* Boolean spelling (foot answers boolean
-				 * caps valueless): RGB/Tc yes, Co says
-				 * nothing.
-				 */
-				if (rgb || tc)
-					probe_claim(&acc->truecolor, 1);
-			}
-		} else {
-			/* Name echoed without a value and reported
-			 * known (xterm's stop-at-first-unknown batch
-			 * reply echoes the tail this way).
-			 */
-			if (rgb || tc)
-				probe_claim(&acc->truecolor, 1);
-		}
-next:
-		if (i < n && p[i] == ';')
-			i++;
-	}
-}
-
-void video_parse_truecolor_reply(const unsigned char *buf, size_t n,
-	struct video_probe *acc)
-{
-	size_t i;
-
-	for (i = 0; i + 5 <= n; i++) {
-		size_t p, end;
-
-		/* A complete reply starts ESC P <status> + r ... */
-		if (buf[i] != 0x1b || buf[i + 1] != 'P')
-			continue;
-		if (buf[i + 2] != '0' && buf[i + 2] != '1')
-			continue;
-		if (buf[i + 3] != '+' || buf[i + 4] != 'r')
-			continue;
-		/* Find the reply's ST terminator; keep an unterminated
-		 * tail out of the parse (the next read completes it).
-		 */
-		p = i + 5;
-		for (end = p; end + 1 < n; end++)
-			if (buf[end] == 0x1b && buf[end + 1] == '\\')
-				break;
-		if (end + 1 >= n)
-			continue; /* still in flight */
-
-		parse_reply_truecolor(buf[i + 2], buf + p, end - p, acc);
-		i = end + 1;
-	}
-}
-
-enum video_mode video_mode_upgrade(enum video_mode mode,
-	const struct video_probe *probe, int unicode_probe)
-{
-	if (mode == VIDEO_MODE_ASCII || mode == VIDEO_MODE_256) {
-		/* Truecolor outranks the 256 tier: an RGB/Tc answer
-		 * claims it, a Co=256 answer claims the tier. */
-		if (probe->truecolor > 0 && unicode_probe > 0)
-			return VIDEO_MODE_HALFBLOCK;
-		if (mode == VIDEO_MODE_ASCII && probe->colors256 > 0 &&
-			unicode_probe > 0)
-			return VIDEO_MODE_256;
-	}
-	return mode; /* probes only ever upgrade */
+	/* The env floor: the last step of the ladder. */
+	return video_detect_mode(env->term, env->colorterm, env->locale);
 }
 
 /* --- The 256-color palette (ticket 08) ----------------------------------------

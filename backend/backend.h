@@ -1,12 +1,13 @@
 /* backend.h — shared helpers for the Terminal backend's two entry
  * points: the CLI (main.c) and the DG porting layer (backend.c).
  *
- * Both need the same view of the terminal — its cell grid (with a cell
- * aspect measured from the pty when the OS provides one), its rendering
- * capability detected from the environment, and a frame buffer sized
- * for the current grid — so that view lives in one video_output object,
- * opened once and refreshed as the terminal changes. The pure math
- * lives in video.c; these wrappers gather the terminal's side of it.
+ * The video output is closed (deepening spec, Ticket 2): callers get
+ * three calls — open it against the terminal, draw one frame into it,
+ * close it — and everything a frame needs (the cell grid, the decided
+ * Mode, the render buffer, the resize re-fit, and the writes to
+ * stdout) is the module's secret in backend.c. The pure math and the
+ * Mode decision live in video.c; this wrapper gathers the terminal's
+ * side of it.
  */
 
 #ifndef DOOMT_BACKEND_H
@@ -16,35 +17,43 @@
 
 #include "video.h"
 
-/* Everything a frame needs before video_render can run: the terminal's
- * current grid, the mode its environment supports, and a buffer large
- * enough for a full frame at that grid.
+/* One video output: opened against the terminal's current grid at the
+ * decided Mode, fed one frame at a time, closed when done. The handle
+ * is opaque (deepening spec, Ticket 2) — the struct it names is
+ * defined in backend.c.
  */
-struct video_output {
-	struct video_grid grid;
-	enum video_mode mode;
-	char *buf;
-	size_t cap;
-};
+typedef struct video_output video_output;
 
-/* Open a video output for the current terminal. Returns 0 on success,
- * -1 when the frame buffer cannot be allocated.
+/* The Mode decision, this backend's way (GLOSSARY: "Mode decision"):
+ * gather the env strings (TERM, COLORTERM, locale) and the override
+ * strings, and call video_decide once. The terminal itself is never
+ * asked anything; call it once per run.
  */
-int backend_video_open(struct video_output *vo);
+enum video_mode backend_decide_mode(void);
 
-/* Refresh a video output for the current terminal size/mode: re-probes
- * and grows the frame buffer when the grid has changed (a terminal
- * resized mid-game re-fits on the next frame). Returns 0 on success.
+/* Open a video output for the current terminal at the decided Mode:
+ * the grid is probed from stdout's pty here and the render buffer is
+ * sized for it. wipe_first sets the one-shot clear-screen state —
+ * the game screen wipes the engine's startup messages once before its
+ * first frame lands; a preview caller (--test-pattern) passes 0 and
+ * keeps the bytes already on the screen. Returns NULL when the buffer
+ * cannot be allocated.
  */
-int backend_video_refresh(struct video_output *vo);
+video_output *backend_video_open(enum video_mode mode, int wipe_first);
 
-/* Release the frame buffer. Safe to call on an unopened output. */
-void backend_video_close(struct video_output *vo);
-
-/* Nonzero once the game should stop looping: the user asked out
- * (Ctrl-C, SIGTERM) or the engine ended its loop (menu quit).
+/* Draw one frame: render src (src_w x src_h pixels) into the output
+ * and write the escape-sequence bytes to stdout, re-fitting the grid
+ * to the terminal's current size first (a resize lands on the next
+ * frame; the Mode is never re-decided — see open). Returns 0 when a
+ * frame was written, -1 when it was not (the buffer could not grow,
+ * or the frame did not fit); a caller that keeps drawing just tries
+ * again on the next frame.
  */
-int backend_should_quit(void);
+int backend_video_frame(video_output *vo, const pixel_t *src, int src_w,
+	int src_h);
+
+/* Release the output and its buffer. Safe to call on NULL. */
+void backend_video_close(video_output *vo);
 
 #endif /* DOOMT_BACKEND_H */
 

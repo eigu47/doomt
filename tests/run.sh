@@ -87,9 +87,8 @@ check_match "ascii fallback emits the glyph ramp" '[.:=*#@]' "$tp_ascii"
 check_match "ascii fallback positions rows" '\[1;1H' "$tp_ascii"
 
 # The 256-color tier (ticket 08): a 256color TERM claims it with no
-# COLORTERM and no probe. (-u TMUX keeps the run hermetic: a real
-# tmux client that reports RGB would honestly upgrade the tier.)
-tp_256=$(env -u TMUX -u COLORTERM COLUMNS=100 LINES=10 \
+# COLORTERM — the environment is the whole decision (doomt-env-decision).
+tp_256=$(env -u COLORTERM COLUMNS=100 LINES=10 \
   TERM=xterm-256color LANG=C.UTF-8 ./doomt --test-pattern 2>&1)
 check "--test-pattern exits 0 on the 256 tier" test $? -eq 0
 check_not_match "256 tier emits no truecolor sequences" '38;2;' "$tp_256"
@@ -97,7 +96,8 @@ check_match "256 tier emits palette sequences" '38;5;[0-9]+' "$tp_256"
 check_match "256 tier emits the half-block glyph" '▀' "$tp_256"
 
 # The DOOMT_TRUECOLOR/DOOMT_ASCII overrides force the mode regardless of
-# what the environment says (tmux drops COLORTERM in panes).
+# what the environment says (tmux drops COLORTERM in panes; ssh does not
+# forward it).
 tp_force=$(TERM=vt100 LC_ALL=C DOOMT_TRUECOLOR=1 ./doomt --test-pattern 2>&1)
 check_match "DOOMT_TRUECOLOR=1 forces the truecolor render" '38;2;255;0;0' "$tp_force"
 tp_noforce=$(TERM=vt100 LC_ALL=C DOOMT_ASCII=1 ./doomt --test-pattern 2>&1)

@@ -2,7 +2,61 @@
 
 #include "input.h"
 
+#include <stdlib.h>
 #include <string.h>
+
+/* Queued events pending delivery into the engine (DG_GetKey drains
+ * them one per call; the engine polls every tic). If a paste or burst
+ * overflows, the oldest event is dropped.
+ */
+#define INPUT_QUEUE_MAX 128
+
+/* Keys with a timed release outstanding in the legacy path. */
+#define INPUT_PENDING_MAX 16
+
+/* The parser state: private since deepening ticket 03 (the header
+ * publishes only the opaque handle). Driven entirely by feed/poll.
+ */
+struct input_parser {
+	/* Escape-sequence state machine. */
+	enum { INPUT_GROUND, INPUT_ESC, INPUT_CSI, INPUT_SS3 } state;
+
+	/* CSI accumulation: one parameter (and its first sub-parameter,
+	 * the kitty event type) per slot, with the '?' '<' '>' prefix.
+	 */
+	unsigned int parm;
+	int parms[8];
+	int subs[8];
+	int parm_count;
+	int sub_of_current;
+	char prefix;
+
+	/* ESC pending since this time (legacy: bare Escape needs a
+	 * timeout to tell it apart from an escape sequence).
+	 */
+	uint32_t esc_seen_at;
+	int esc_pending;
+
+	/* Timed releases (legacy path): key and when it expires. */
+	struct {
+		unsigned char key;
+		uint32_t deadline;
+	} pending[INPUT_PENDING_MAX];
+	int pending_len;
+
+	/* Keys currently held: 256 bits. Kitty releases are exact; the
+	 * pending list is the legacy mirror.
+	 */
+	uint64_t held[4];
+
+	/* Event queue. */
+	struct input_key_event queue[INPUT_QUEUE_MAX];
+	int q_head;
+	int q_len;
+
+	/* Set when the user wants out now (Ctrl-C) rather than playing on. */
+	int exit_requested;
+};
 
 /* Timed-release tuning (legacy path; kitty gives exact releases).
  *
@@ -18,22 +72,22 @@
 /* A lone Escape in the legacy path stands alone after this long. */
 #define ESC_TIMEOUT_MS 150
 
-static int is_held(const struct input_parser *p, unsigned char key)
+static int is_held(const input_parser *p, unsigned char key)
 {
 	return (p->held[key / 64] >> (key % 64)) & 1;
 }
 
-static void mark_held(struct input_parser *p, unsigned char key)
+static void mark_held(input_parser *p, unsigned char key)
 {
 	p->held[key / 64] |= (uint64_t)1 << (key % 64);
 }
 
-static void unmark_held(struct input_parser *p, unsigned char key)
+static void unmark_held(input_parser *p, unsigned char key)
 {
 	p->held[key / 64] &= ~((uint64_t)1 << (key % 64));
 }
 
-static void push_event(struct input_parser *p, int pressed, unsigned char key)
+static void push_event(input_parser *p, int pressed, unsigned char key)
 {
 	if (p->q_len >= INPUT_QUEUE_MAX) {
 		/* Overflow: drop the oldest event to make room. A lost
@@ -50,7 +104,7 @@ static void push_event(struct input_parser *p, int pressed, unsigned char key)
 }
 
 /* Find the pending timed release for key, or -1. */
-static int find_pending(const struct input_parser *p, unsigned char key)
+static int find_pending(const input_parser *p, unsigned char key)
 {
 	for (int i = 0; i < p->pending_len; i++)
 		if (p->pending[i].key == key)
@@ -58,7 +112,7 @@ static int find_pending(const struct input_parser *p, unsigned char key)
 	return -1;
 }
 
-static void schedule_release(struct input_parser *p, unsigned char key,
+static void schedule_release(input_parser *p, unsigned char key,
 	uint32_t now_ms)
 {
 	uint32_t delay = (key == KEY_UPARROW || key == KEY_DOWNARROW ||
@@ -83,7 +137,7 @@ static void schedule_release(struct input_parser *p, unsigned char key,
  * here would flip the engine's held state off within the same tic
  * (I_GetEvent stops at the first keyup) and holding would never move.
  */
-static void legacy_press(struct input_parser *p, unsigned char key,
+static void legacy_press(input_parser *p, unsigned char key,
 	uint32_t now_ms)
 {
 	push_event(p, 1, key);
@@ -91,12 +145,20 @@ static void legacy_press(struct input_parser *p, unsigned char key,
 	schedule_release(p, key, now_ms);
 }
 
-void input_init(struct input_parser *p)
+input_parser *input_new(void)
 {
-	memset(p, 0, sizeof(*p));
+	/* Zeroed, exactly as the old input_init's memset: an all-zero
+	 * parser is the just-opened state (ground state, empty rings).
+	 */
+	return calloc(1, sizeof(input_parser));
 }
 
-int input_exit_requested(const struct input_parser *p)
+void input_free(input_parser *p)
+{
+	free(p);
+}
+
+int input_exit_requested(const input_parser *p)
 {
 	return p->exit_requested;
 }
@@ -150,7 +212,7 @@ static unsigned char kitty_modifier(int code)
  * repeat is neither needed nor wanted, and an exact release is what
  * makes held keys stop the moment they are lifted.
  */
-static void kitty_dispatch(struct input_parser *p, unsigned char key,
+static void kitty_dispatch(input_parser *p, unsigned char key,
 	int type)
 {
 	if (type == 1) {
@@ -169,10 +231,25 @@ static void kitty_dispatch(struct input_parser *p, unsigned char key,
 	}
 }
 
+/* The typed-event dispatch, shared verbatim by the three final-byte
+ * branches that can carry kitty event types in legacy form (arrows,
+ * Home/End, tilde keys): when a second parameter carries a
+ * sub-parameter, the press/repeat/release is exact; without one, the
+ * sequence stays on the timed release.
+ */
+static void typed_dispatch(input_parser *p, unsigned char key,
+	uint32_t now_ms)
+{
+	if (p->parm_count > 1 && p->subs[1] != 0)
+		kitty_dispatch(p, key, p->subs[1]);
+	else
+		legacy_press(p, key, now_ms);
+}
+
 /* CSI u event: keycode in parms[0]; when a second parameter exists its
  * sub-parameter is the event type (1 press, 2 repeat, 3 release).
  */
-static void kitty_event(struct input_parser *p)
+static void kitty_event(input_parser *p)
 {
 	if (p->parm_count < 1)
 		return;
@@ -199,7 +276,7 @@ static void kitty_event(struct input_parser *p)
 
 /* --- State machine ------------------------------------------------------ */
 
-static void parse_byte(struct input_parser *p, unsigned char ch,
+static void parse_byte(input_parser *p, unsigned char ch,
 	uint32_t now_ms)
 {
 	if (ch == 3) { /* Ctrl-C: quit now */
@@ -338,18 +415,12 @@ static void parse_byte(struct input_parser *p, unsigned char ch,
 				};
 				unsigned char key = arrows[ch - 'A'];
 
-				if (p->parm_count > 1 && p->subs[1] != 0)
-					kitty_dispatch(p, key, p->subs[1]);
-				else
-					legacy_press(p, key, now_ms);
+				typed_dispatch(p, key, now_ms);
 			} else if (p->prefix == 0 && (ch == 'H' || ch == 'F')) {
 				unsigned char key =
 					ch == 'H' ? KEY_HOME : KEY_END;
 
-				if (p->parm_count > 1 && p->subs[1] != 0)
-					kitty_dispatch(p, key, p->subs[1]);
-				else
-					legacy_press(p, key, now_ms);
+				typed_dispatch(p, key, now_ms);
 			} else if (p->prefix == 0 && ch == '~') {
 				unsigned char key = 0;
 
@@ -371,10 +442,8 @@ static void parse_byte(struct input_parser *p, unsigned char ch,
 				}
 				if (!key)
 					; /* unhandled ~ key: swallow */
-				else if (p->parm_count > 1 && p->subs[1] != 0)
-					kitty_dispatch(p, key, p->subs[1]);
 				else
-					legacy_press(p, key, now_ms);
+					typed_dispatch(p, key, now_ms);
 			}
 			/* Everything else (queries, reports, modes) is a
 			 * response to someone else's request: swallow it.
@@ -386,14 +455,14 @@ static void parse_byte(struct input_parser *p, unsigned char ch,
 	}
 }
 
-void input_feed(struct input_parser *p, const unsigned char *buf, size_t n,
+void input_feed(input_parser *p, const unsigned char *buf, size_t n,
 	uint32_t now_ms)
 {
 	for (size_t i = 0; i < n; i++)
 		parse_byte(p, buf[i], now_ms);
 }
 
-int input_poll(struct input_parser *p, uint32_t now_ms,
+int input_poll(input_parser *p, uint32_t now_ms,
 	struct input_key_event *ev)
 {
 	/* A lone Escape becomes a key press once it times out. */

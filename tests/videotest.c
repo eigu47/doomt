@@ -4,7 +4,9 @@
  *
  * Style matches tests/run.sh: TAP-ish `ok - <name>` lines, nonzero exit
  * on failure. `make build/videotest` compiles it against the same
- * engine headers the backend uses.
+ * engine headers the backend uses. The Mode decision tests (deepening
+ * spec, Ticket 1; env-only since doomt-env-decision) drive the whole
+ * ladder through `video_decide` — no real terminal needed.
  */
 
 #include <stdio.h>
@@ -13,7 +15,6 @@
 #include <time.h>
 
 #include "video.h"
-
 
 static int passes = 0;
 static int fails = 0;
@@ -29,144 +30,95 @@ static void check(int cond, const char *name)
 	}
 }
 
-/* video_detect_mode(term, colorterm, locale): which rendering mode the
- * terminal gets, decided purely from its environment.
+/* --- The Mode decision (deepening spec, Ticket 1) ------------------------------
+ *
+ * video_decide is the one call that picks the render mode: the
+ * DOOMT_TRUECOLOR/DOOMT_ASCII override is decisive — a forced answer
+ * is final — and otherwise env strings (TERM, COLORTERM, locale) set
+ * the floor: truecolor half-blocks, the 256-color tier, or ASCII. The
+ * environment is never asked anything and nothing is waited on.
  */
-static void test_mode_detection(void)
+
+/* One decision: env strings and the override strings. */
+static enum video_mode decide(const char *term, const char *colorterm,
+	const char *locale, const char *force_truecolor,
+	const char *force_ascii)
+{
+	const struct video_env env = {
+		.term = term,
+		.colorterm = colorterm,
+		.locale = locale,
+		.force_truecolor = force_truecolor,
+		.force_ascii = force_ascii,
+	};
+
+	return video_decide(&env);
+}
+
+/* The env floor: exactly the ladder the detection tests pinned, driven
+ * through the decision.
+ */
+static void test_env_floor(void)
 {
 	/* Truecolor + UTF-8 → half-blocks. */
-	check(video_detect_mode("xterm-256color", "truecolor", "C.UTF-8")
+	check(decide("xterm-256color", "truecolor", "C.UTF-8", NULL, NULL)
 			== VIDEO_MODE_HALFBLOCK,
 		"COLORTERM=truecolor selects half-block mode");
-	check(video_detect_mode("xterm-256color", "24bit", "en_US.utf8")
+	check(decide("xterm-256color", "24bit", "en_US.utf8", NULL, NULL)
 			== VIDEO_MODE_HALFBLOCK,
 		"COLORTERM=24bit and utf8 locale select half-block mode");
-	check(video_detect_mode("xterm-kitty", NULL, "en_US.UTF-8")
+	check(decide("xterm-kitty", NULL, "en_US.UTF-8", NULL, NULL)
 			== VIDEO_MODE_HALFBLOCK,
 		"kitty's truecolor and UTF-8 locale select half-block mode");
 
 	/* Missing truecolor → the ladder steps down (ticket 08). */
-	check(video_detect_mode("xterm-256color", NULL, "en_US.UTF-8")
+	check(decide("xterm-256color", NULL, "en_US.UTF-8", NULL, NULL)
 			== VIDEO_MODE_256,
 		"no COLORTERM but a 256color TERM takes the 256 tier");
-	check(video_detect_mode("tmux-256color", NULL, "en_US.UTF-8")
+	check(decide("tmux-256color", NULL, "en_US.UTF-8", NULL, NULL)
 			== VIDEO_MODE_256,
 		"a tmux-256color pane takes the 256 tier");
-	check(video_detect_mode("xterm-256color", "truecolor", "C")
+	check(decide("xterm-256color", "truecolor", "C", NULL, NULL)
 			== VIDEO_MODE_ASCII,
 		"non-UTF-8 locale falls back to ASCII mode");
-	check(video_detect_mode("xterm-ghostty", NULL, "en_US.UTF-8")
+	check(decide("xterm-ghostty", NULL, "en_US.UTF-8", NULL, NULL)
 			== VIDEO_MODE_ASCII,
 		"a TERM that names neither color depth falls back to ASCII");
-	check(video_detect_mode("linux", NULL, "en_US.UTF-8")
+	check(decide("linux", NULL, "en_US.UTF-8", NULL, NULL)
 			== VIDEO_MODE_ASCII,
 		"the plain Linux console falls back to ASCII mode");
-	check(video_detect_mode("vt100", "", NULL)
+	check(decide("vt100", "", NULL, NULL, NULL)
 			== VIDEO_MODE_ASCII,
 		"an old terminal falls back to ASCII mode");
 }
 
-/* video_locale_unicode: the half of the decision the environment can
- * carry on its own.
+/* The DOOMT_TRUECOLOR/DOOMT_ASCII overrides are decisive, applied
+ * first: a forced answer is final, whatever the env says or stays
+ * silent about. A value of "0" (or empty/NULL) means "not set" — the
+ * documented spelling for unsetting.
  */
-static void test_locale_unicode(void)
+static void test_override_decisive(void)
 {
-	check(video_locale_unicode("C.UTF-8") == 1,
-		"a C.UTF-8 locale is Unicode");
-	check(video_locale_unicode("en_US.utf8") == 1,
-		"a lowercase .utf8 locale is Unicode");
-	check(video_locale_unicode("en_US.UTF-8") == 1,
-		"an uppercase locale is Unicode");
-	check(video_locale_unicode("C") == 0,
-		"a plain C locale is not Unicode");
-	check(video_locale_unicode("") == 0,
-		"an empty locale is not Unicode");
-	check(video_locale_unicode(NULL) == 0,
-		"a missing locale is not Unicode");
-}
+	/* An env that claims nothing is forced anyway. */
+	check(decide("vt100", "", "C", "1", NULL)
+			== VIDEO_MODE_HALFBLOCK,
+		"DOOMT_TRUECOLOR forces half-blocks over a silent env");
+	check(decide("xterm-256color", "truecolor", "C.UTF-8", NULL, "1")
+			== VIDEO_MODE_ASCII,
+		"DOOMT_ASCII forces ASCII over a half-block env");
+	/* An ASCII floor forced to ASCII is just ASCII. */
+	check(decide("vt100", "", "en_US.UTF-8", NULL, "1")
+			== VIDEO_MODE_ASCII,
+		"DOOMT_ASCII forces ASCII over an ASCII floor");
 
-/* video_parse_truecolor_reply: the XTGETTCAP reply, in every shape
- * terminals send it, fills each dimension with yes / no / not-an-answer.
- */
-static struct video_probe parse_probe_reply(const char *s)
-{
-	struct video_probe p = VIDEO_PROBE_INIT;
-
-	video_parse_truecolor_reply((const unsigned char *)s, strlen(s), &p);
-	return p;
-}
-
-static void test_probe_reply_parsing(void)
-{
-	struct video_probe p;
-
-	/* xterm batches all names into one reply — with the query
-	 * ordered RGB;Co;Tc, the known RGB=8 (hex "38") and Co=256 (hex
-	 * "323536") are answered before the unknown Tc is echoed. */
-	p = parse_probe_reply("\033P1+r524742=38;436f=323536;5463\033\\");
-	check(p.truecolor == 1 && p.colors256 == 1,
-		"xterm's batched RGB=8 + Co=256 reply claims both tiers");
-
-	/* kitty and foot answer one reply per name. */
-	p = parse_probe_reply("\033P1+r524742=38\033\\"
-			"\033P1+r436f=323536\033\\"
-			"\033P0+r5463\033\\");
-	check(p.truecolor == 1 && p.colors256 == 1,
-		"per-name replies: RGB=8 wins, an unknown Tc cannot clobber it");
-	p = parse_probe_reply("\033P1+r5463=31\033\\");
-	check(p.truecolor == 1 && p.colors256 == VIDEO_PROBE_UNKNOWN,
-		"a lone Tc=1 reply says truecolor");
-	p = parse_probe_reply("\033P1+r436f=323536\033\\");
-	check(p.truecolor == VIDEO_PROBE_UNKNOWN && p.colors256 == 1,
-		"a lone Co=256 reply claims the 256 tier");
-
-	/* Boolean spelling: a known name without a value (foot). */
-	p = parse_probe_reply("\033P1+r524742\033\\");
-	check(p.truecolor == 1,
-		"a valueless RGB reply says truecolor");
-
-	/* The terminal answered, and said no. */
-	p = parse_probe_reply("\033P0+r524742\033\\");
-	check(p.truecolor == 0,
-		"an unknown-RGB reply answers no");
-	p = parse_probe_reply("\033P1+r524742=30\033\\");
-	check(p.truecolor == 0 && p.colors256 == VIDEO_PROBE_UNKNOWN,
-		"an RGB=0 reply answers no");
-	p = parse_probe_reply("\033P1+r436f=38\033\\");
-	check(p.colors256 == 0,
-		"a Co=8 (8 colors) reply answers no for the tier");
-
-	/* Not an answer at all. */
-	p = parse_probe_reply("");
-	check(p.truecolor == VIDEO_PROBE_UNKNOWN &&
-		p.colors256 == VIDEO_PROBE_UNKNOWN,
-		"no bytes are no answer");
-	p = parse_probe_reply("some gameplay bytes");
-	check(p.truecolor == VIDEO_PROBE_UNKNOWN &&
-		p.colors256 == VIDEO_PROBE_UNKNOWN,
-		"non-DCS bytes are no answer");
-	p = parse_probe_reply("\033P1+r524742=38");
-	check(p.truecolor == VIDEO_PROBE_UNKNOWN,
-		"an unterminated reply is not parsed yet");
-
-	/* A reply split across two reads parses once joined. */
-	p = parse_probe_reply("\033P1+r52");
-	check(p.truecolor == VIDEO_PROBE_UNKNOWN,
-		"a split reply is no answer until it completes");
-	char joined[64];
-
-	strcpy(joined, "\033P1+r52");
-	strcat(joined, "4742=38\033\\");
-	p = parse_probe_reply(joined);
-	check(p.truecolor == 1,
-		"the joined split reply says truecolor");
-
-	/* Other replies may share the stream (a cursor report ahead of
-	 * the answer): the DCS reply is still found.
-	 */
-	p = parse_probe_reply("\033[1;1R\033P1+r524742=38\033\\");
-	check(p.truecolor == 1,
-		"the DCS reply is found among other reply bytes");
+	/* A value of "0" is the documented off. */
+	check(decide("vt100", "", "C", "0", NULL) == VIDEO_MODE_ASCII,
+		"a DOOMT_TRUECOLOR of 0 is not an override");
+	check(decide("xterm-256color", "truecolor", "C.UTF-8", "0", "0")
+			== VIDEO_MODE_HALFBLOCK,
+		"a DOOMT_ASCII of 0 is not an override");
+	check(decide("vt100", "", "C", "", NULL) == VIDEO_MODE_ASCII,
+		"an empty DOOMT_TRUECOLOR is not an override");
 }
 
 /* video_256_index: nearest level of the 6x6x6 cube per channel. */
@@ -184,43 +136,6 @@ static void test_256_index(void)
 		"a dark gray-blue maps to level-1 everywhere");
 	check(video_256_index(0xffaabbcc) == 146,
 		"a light gray-blue maps high with a blue bias");
-}
-
-/* video_mode_upgrade: probes lift a mode up the ladder, and only on a
- * yes to the dimension they claim.
- */
-static void test_mode_upgrade(void)
-{
-	struct video_probe yes_truecolor = { 1, 1 };
-	struct video_probe yes_256 = { VIDEO_PROBE_UNKNOWN, 1 };
-	struct video_probe no = { 0, 0 };
-
-	check(video_mode_upgrade(VIDEO_MODE_ASCII, &yes_truecolor, 1)
-			== VIDEO_MODE_HALFBLOCK,
-		"a truecolor probe upgrades ASCII to half-blocks");
-	check(video_mode_upgrade(VIDEO_MODE_ASCII, &yes_256, 1)
-			== VIDEO_MODE_256,
-		"a Co=256 probe upgrades ASCII to the 256 tier");
-	check(video_mode_upgrade(VIDEO_MODE_256, &yes_256, 1)
-			== VIDEO_MODE_256,
-		"the tier cannot claim itself again");
-	check(video_mode_upgrade(VIDEO_MODE_256, &yes_truecolor, 1)
-			== VIDEO_MODE_HALFBLOCK,
-		"a truecolor probe upgrades the 256 tier to half-blocks");
-	check(video_mode_upgrade(VIDEO_MODE_ASCII, &yes_truecolor, 0)
-			== VIDEO_MODE_ASCII,
-		"a yes probe cannot beat a non-Unicode locale");
-	check(video_mode_upgrade(VIDEO_MODE_ASCII, &no, 1)
-			== VIDEO_MODE_ASCII,
-		"an answered-no probe keeps ASCII");
-	struct video_probe unknown = VIDEO_PROBE_INIT;
-
-	check(video_mode_upgrade(VIDEO_MODE_ASCII, &unknown, 1)
-			== VIDEO_MODE_ASCII,
-		"an unknown probe keeps ASCII");
-	check(video_mode_upgrade(VIDEO_MODE_HALFBLOCK, &no, 0)
-			== VIDEO_MODE_HALFBLOCK,
-		"probes never downgrade half-blocks");
 }
 
 /* The renderer's whole output for a frame must be the exact byte stream
@@ -445,11 +360,9 @@ static void test_perf(void)
 
 int main(void)
 {
-	test_mode_detection();
-	test_locale_unicode();
-	test_probe_reply_parsing();
+	test_env_floor();
+	test_override_decisive();
 	test_256_index();
-	test_mode_upgrade();
 	test_halfblock_exact_bytes();
 	test_256_exact_bytes();
 	test_ascii_exact_bytes();
@@ -457,7 +370,6 @@ int main(void)
 	test_cell_aspect();
 	test_capacity();
 	test_perf();
-
 
 	if (fails > 0)
 		printf("# %d test(s) failed (%d passed)\n", fails, passes);

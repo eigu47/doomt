@@ -8,8 +8,8 @@
  *
  * It tracks press and release per key, which a terminal only gives you
  * in a few different shapes, so all are handled from the same
- * byte stream (distinguished by the byte stream itself, no capability
- * probe needed):
+ * byte stream (distinguished by the byte stream itself, no queries
+ * sent):
  *
  *   - Kitty keyboard protocol CSI u sequences (we request all-keys-as-
  *     codes with event types: press 1 / repeat 2 / release 3) — real
@@ -43,14 +43,14 @@
 
 #include "doomkeys.h" /* engine key codes we emit */
 
-/* Queued events pending delivery into the engine (DG_GetKey drains
- * them one per call; the engine polls every tic). If a paste or burst
- * overflows, the oldest event is dropped.
+/* The parser is an opaque heap handle (deepening spec, Ticket 3): the
+ * escape-sequence state machine, the CSI accumulator, the held-key
+ * bits, the pending-release ring, the event queue and their size
+ * constants are the module's secret, private to input.c. Callers get
+ * a parser with input_new, drive it with feed/poll, and release it
+ * with input_free.
  */
-#define INPUT_QUEUE_MAX 128
-
-/* Keys with a timed release outstanding in the legacy path. */
-#define INPUT_PENDING_MAX 16
+typedef struct input_parser input_parser;
 
 /* One key event as the DG_GetKey contract wants it: pressed 1 = down,
  * 0 = up; key is a doomkeys.h code.
@@ -60,66 +60,29 @@ struct input_key_event {
 	unsigned char key;
 };
 
-/* The parser state. Sized once, then driven entirely by feed/poll. */
-struct input_parser {
-	/* Escape-sequence state machine. */
-	enum { INPUT_GROUND, INPUT_ESC, INPUT_CSI, INPUT_SS3 } state;
+/* Open a parser in its just-opened state. Returns NULL when the
+ * allocation fails.
+ */
+input_parser *input_new(void);
 
-	/* CSI accumulation: one parameter (and its first sub-parameter,
-	 * the kitty event type) per slot, with the '?' '<' '>' prefix.
-	 */
-	unsigned int parm;
-	int parms[8];
-	int subs[8];
-	int parm_count;
-	int sub_of_current;
-	char prefix;
-
-	/* ESC pending since this time (legacy: bare Escape needs a
-	 * timeout to tell it apart from an escape sequence).
-	 */
-	uint32_t esc_seen_at;
-	int esc_pending;
-
-	/* Timed releases (legacy path): key and when it expires. */
-	struct {
-		unsigned char key;
-		uint32_t deadline;
-	} pending[INPUT_PENDING_MAX];
-	int pending_len;
-
-	/* Keys currently held: 256 bits. Kitty releases are exact; the
-	 * pending list is the legacy mirror.
-	 */
-	uint64_t held[4];
-
-	/* Event queue. */
-	struct input_key_event queue[INPUT_QUEUE_MAX];
-	int q_head;
-	int q_len;
-
-	/* Set when the user wants out now (Ctrl-C) rather than playing on. */
-	int exit_requested;
-};
-
-/* Reset the parser to its just-opened state. */
-void input_init(struct input_parser *p);
+/* Release a parser (and everything it holds). NULL-safe. */
+void input_free(input_parser *p);
 
 /* Feed bytes the terminal sent (however many arrived) at time now_ms.
  * Events land in the queue; poll delivers them.
  */
-void input_feed(struct input_parser *p, const unsigned char *buf, size_t n,
+void input_feed(input_parser *p, const unsigned char *buf, size_t n,
 	uint32_t now_ms);
 
 /* Pull the next event: expires timed releases and a timed-out lone
  * Escape (legacy path), then hands back one queued event. Returns 1
  * when an event was delivered, 0 when the parser is idle.
  */
-int input_poll(struct input_parser *p, uint32_t now_ms,
+int input_poll(input_parser *p, uint32_t now_ms,
 	struct input_key_event *ev);
 
 /* Nonzero once Ctrl-C has been seen (byte 3, or kitty Ctrl-C). */
-int input_exit_requested(const struct input_parser *p);
+int input_exit_requested(const input_parser *p);
 
 /* The layout mapping: one physical key (ASCII byte or kitty protocol
  * key code) to the engine key it plays as. Returns 0 for keys with no

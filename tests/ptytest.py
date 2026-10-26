@@ -26,12 +26,10 @@ import os, pty, sys, time, select, subprocess, struct, shutil, termios, fcntl, t
 BINARY = os.path.join(os.path.dirname(__file__), "..", "doomt")
 COLS, ROWS = 80, 24
 
-# The XTGETTCAP probe (tickets 07/08): what doomt sends and what a
-# truecolor terminal answers (RGB=8, bits per channel, hex-encoded;
-# Co=256, the color count; Tc=1, the boolean spelling). A scripted
-# terminal can play that side and doomt must upgrade to half-blocks.
-PROBE_QUERY = b"\033P+q524742;436f;5463\033\\"
-PROBE_REPLY = b"\033P1+r524742=38;436f=323536;5463=31\033\\"
+# The decision's byte-silence (doomt-env-decision): the Mode decision
+# reads only the environment — no XTGETTCAP query is ever sent. Tests
+# assert the exact query bytes a probe would have sent never appear.
+FORBIDDEN_QUERY = b"\033P+q524742;436f;5463\033\\"
 
 passes = 0
 fails = 0
@@ -62,7 +60,7 @@ class Game:
     """doomt attached to a pty, driven by timed byte bursts."""
 
     def __init__(self, args=None, data_home=None, doomwaddir=None,
-                 extra_env=None, answer_probe=False):
+                 extra_env=None):
         env = dict(os.environ)
         if data_home is not None:
             env["HOME"] = data_home
@@ -74,14 +72,8 @@ class Game:
         env.setdefault("TERM", "xterm-256color")
         env.setdefault("COLORTERM", "truecolor")
         env.setdefault("LANG", "C.UTF-8")
-        # tmux leaks into the detection (a real TMUX would send the
-        # probe down the tmux-CLI path against the real server); tests
-        # that want it set it deliberately.
-        env.pop("TMUX", None)
         if extra_env:
             env.update(extra_env)
-        self.answer_probe = answer_probe
-        self.replied = False
         self.master, slave = pty.openpty()
         # a fixed window size so the rendered geometry is predictable
         fcntl.ioctl(slave, termios.TIOCSWINSZ,
@@ -103,12 +95,6 @@ class Game:
                 if not data:
                     break
                 self.out += data
-                if self.answer_probe and not self.replied and \
-                        PROBE_QUERY in self.out:
-                    # The scripted terminal answers the truecolor
-                    # query the way xterm/foot/kitty do.
-                    os.write(self.master, PROBE_REPLY)
-                    self.replied = True
 
     def send(self, burst, pause=0.4):
         """Send one key burst, then read `pace` seconds of output."""
@@ -289,90 +275,55 @@ def test_ctrl_c_flow(wad):
     finally:
         g.kill()
 
-def test_probe_detection_flow(wad):
-    """Tickets 07/08: the detection ladder. When the environment stays
-    silent about truecolor (no COLORTERM — tmux's panes, unforwarded
-    SSH), doomt steps down the ladder: 256 colors from TERM when it
-    says so, otherwise it asks (XTGETTCAP or tmux) and upgrades on a
-    positive answer."""
-    # (a) A terminal that answers XTGETTCAP the way xterm, foot,
-    # kitty, ghostty and wezterm do gets truecolor — even from an env
-    # that only claimed the 256 tier.
-    home = tempfile.mkdtemp(prefix="doomt-pty-")
-    g = Game(data_home=home, doomwaddir=os.path.dirname(wad),
-             extra_env={"COLORTERM": ""}, answer_probe=True)
-    try:
-        g.pump(1.5)
-        g.send(b"\n", 3.5)
-        check(PROBE_QUERY in g.out, "probe: the XTGETTCAP query is sent")
-        check(b"38;2;" in g.out,
-            "probe: a truecolor reply upgrades the 256 tier to half-blocks")
-        g.send(b"\003", 2.0)
-        check(g.wait_exit(), "probe: exits cleanly after the probe")
-    finally:
-        g.kill()
-
-    # (b) A 256color TERM lights the middle tier straight from the
-    # environment; the probe still runs once hoping for a truecolor
-    # upgrade, and silence leaves the tier standing.
-    home = tempfile.mkdtemp(prefix="doomt-pty-")
-    g = Game(data_home=home, doomwaddir=os.path.dirname(wad),
-             extra_env={"COLORTERM": ""})
-    try:
-        g.pump(1.5)
-        g.send(b"\n", 3.5)
-        check(PROBE_QUERY in g.out,
-            "256 tier: the probe still asks after a truecolor upgrade")
-        check(b"38;5;" in g.out,
-            "256 tier: palette SGRs render the frame")
-        check(b"38;2;" not in g.out,
-            "256 tier: no truecolor escapes")
-        g.send(b"\003", 2.0)
-        check(g.wait_exit(), "256 tier: exits cleanly")
-    finally:
-        g.kill()
-
-    # (c) A terminal with neither truecolor nor a 256color TERM: the
-    # probe is sent, silence keeps the ASCII fallback.
-    home = tempfile.mkdtemp(prefix="doomt-pty-")
-    g = Game(data_home=home, doomwaddir=os.path.dirname(wad),
-             extra_env={"TERM": "vt100", "COLORTERM": ""})
-    try:
-        g.pump(1.5)
-        g.send(b"\n", 3.5)
-        check(PROBE_QUERY in g.out,
-            "ascii: the XTGETTCAP query is sent")
-        check(b"38;5;" not in g.out and b"38;2;" not in g.out,
-            "ascii: an unanswered probe keeps the ASCII fallback")
-        check(len(g.out) > 2000, "ascii: ASCII frames still render")
-        g.send(b"\003", 2.0)
-        check(g.wait_exit(), "ascii: exits cleanly after the probe")
-    finally:
-        g.kill()
-
-    # (d) Inside tmux (TMUX set): no escape query reaches the outer
-    # terminal; tmux's own client_termfeatures is the answer.
-    stubdir = tempfile.mkdtemp(prefix="doomt-tmuxstub-")
-    stub = os.path.join(stubdir, "tmux")
-    with open(stub, "w") as f:
-        f.write("#!/bin/sh\necho '256,RGB,clipboard 1'\n")
-    os.chmod(stub, 0o755)
-    home = tempfile.mkdtemp(prefix="doomt-pty-")
-    g = Game(data_home=home, doomwaddir=os.path.dirname(wad),
-             extra_env={"COLORTERM": "", "TMUX": "/tmp/doomt-stub,1234,0",
-                        "PATH": stubdir + os.pathsep +
-                            os.environ.get("PATH", "")})
-    try:
-        g.pump(1.5)
-        g.send(b"\n", 3.5)
-        check(PROBE_QUERY not in g.out,
-            "tmux: the escape probe is skipped under TMUX")
-        check(b"38;2;" in g.out,
-            "tmux: RGB in client_termfeatures upgrades to half-blocks")
-        g.send(b"\003", 2.0)
-        check(g.wait_exit(), "tmux: exits cleanly after the probe")
-    finally:
-        g.kill()
+def test_env_detection_flow(wad):
+    """The env-only decision (doomt-env-decision). The environment —
+    and nothing else — picks the tier: truecolor from COLORTERM/TERM,
+    256 colors from a 256color TERM, ASCII when neither, and the
+    overrides force the answer over any env. The decision is
+    byte-silent: no XTGETTCAP query is ever sent, under any env, on
+    any floor."""
+    shapes = [
+        # (name, extra env, must-contain, must-not-contain)
+        ("truecolor env: half-blocks",
+         {"COLORTERM": "truecolor", "TERM": "xterm-256color"},
+         b"38;2;", ()),
+        ("256color TERM only: the 256 tier",
+         {"COLORTERM": "", "TERM": "xterm-256color"},
+         b"38;5;", (b"38;2;",)),
+        ("no color claims: ASCII fallback",
+         {"COLORTERM": "", "TERM": "vt100"},
+         None, (b"38;5;", b"38;2;")),
+        ("DOOMT_ASCII forces ASCII over a truecolor env",
+         {"COLORTERM": "truecolor", "TERM": "xterm-256color",
+          "DOOMT_ASCII": "1"},
+         None, (b"38;5;", b"38;2;")),
+        ("DOOMT_TRUECOLOR forces truecolor over a 256 floor",
+         {"COLORTERM": "", "TERM": "xterm-256color",
+          "DOOMT_TRUECOLOR": "1"},
+         b"38;2;", (b"38;5;",)),
+    ]
+    for name, extra, must, must_not in shapes:
+        home = tempfile.mkdtemp(prefix="doomt-pty-")
+        g = Game(data_home=home, doomwaddir=os.path.dirname(wad),
+                 extra_env=extra)
+        try:
+            g.pump(1.5)
+            g.send(b"\n", 2.0)
+            frames_before = len(g.out)
+            g.pump(1.5)
+            check(len(g.out) > frames_before + 1000,
+                "%s: frames render" % name)
+            check(FORBIDDEN_QUERY not in g.out,
+                "%s: no XTGETTCAP query is ever sent" % name)
+            if must:
+                check(must in g.out, "%s renders" % name)
+            for no in must_not:
+                check(no not in g.out,
+                    "%s: no higher-tier escapes" % name)
+            g.send(b"\003", 2.0)
+            check(g.wait_exit(), "%s: exits cleanly" % name)
+        finally:
+            g.kill()
 
 
 def main():
@@ -384,7 +335,7 @@ def main():
         test_playable_flow(wad)
         test_data_dir_flow(wad)
         test_ctrl_c_flow(wad)
-        test_probe_detection_flow(wad)
+        test_env_detection_flow(wad)
     else:
         skip("playable pty flow (no WAD found: set DOOMWADDIR or put "
              "doom1.wad in ~/.local/share/doomt/)")

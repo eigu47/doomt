@@ -47,10 +47,22 @@ _Avoid_: tutorial, splash screen
 The terminal extension doomt requests at startup (`CSI >11u`) so keys arrive as codes with explicit press/repeat/release event types. Without it, terminals send only legacy bytes and presses, and the parser falls back to timed releases extended by auto-repeat.
 _Avoid_: kitty protocol support claims (we only *request* it; unsupported terminals ignore the request)
 
-**Capability probe**:
-When the environment stays silent about truecolor, doomt asks for itself instead of trusting `TERM`/`COLORTERM` (tickets 07/08): an XTGETTCAP query (`DCS + q RGB;Co;Tc ST`) to direct terminals, or — inside tmux, which eats such queries — one `tmux display -p '#{client_termfeatures}'` call reading tmux's own detection of the outer terminal. Probes only upgrade (truecolor beats the 256 tier), never downgrade; `DOOMT_TRUECOLOR`/`DOOMT_ASCII` override everything.
-_Avoid_: truecolor detection by env vars alone (that is only the floor), passthrough queries (tmux's `allow-passthrough` is off by default)
-
 **256-color tier**:
-The middle render mode (ticket 08): the same half-block layout with xterm-256 palette SGRs (`38;5;n`/`48;5;n`), claimed wherever a `256color` TERM (tmux panes, ssh) or a probe `Co=256` answer already proves 256 colors — no terminal cooperation needed. Quantizes to the 6×6×6 cube (indices 16–231, nearest level per channel); bands in dark gradients; strictly between truecolor and ASCII.
+The middle render mode (ticket 08): the same half-block layout with xterm-256 palette SGRs (`38;5;n`/`48;5;n`), claimed wherever a `256color` TERM (tmux panes, ssh) already proves 256 colors from the environment alone. Quantizes to the 6×6×6 cube (indices 16–231, nearest level per channel); bands in dark gradients; strictly between truecolor and ASCII.
 _Avoid_: 256-color truecolor (that is the palette tier, not 24-bit), fallback (that is ASCII mode)
+
+**Mode decision**:
+The one call that picks the render mode, made once at startup: the `DOOMT_TRUECOLOR`/`DOOMT_ASCII` override is decisive and applied first — a forced answer is final. Otherwise env strings (TERM, COLORTERM, the locale's Unicode-ness) set the floor: truecolor half-blocks, the 256-color tier, or ASCII. The environment is never asked anything — no capability queries, no reply windows (doomt-env-decision); where it lies or stays silent (tmux panes, ssh), the overrides are the fix. The decision is made exactly once and every caller (game init, `--test-pattern`) uses the same one; nothing re-decides on resize.
+_Avoid_: detection split across steps, re-probing (sizing) per resize, env-only copies of the ladder, override-last phrasing, tmux-specific branches ($TMUX couplings), asking the terminal itself
+
+**Video output**:
+The terminal backend's closed video half (deepening ticket 02): callers open it against the terminal's current grid at the decided Mode, hand it one frame at a time (it renders, re-fits the grid on resize, and writes the escape bytes to stdout itself), and close it. The grid, Mode, buffer, capacity, and the one-shot clear-screen state are the module's secret; the pure renderer and the Mode decision remain the test surface.
+_Avoid_: open/refresh/close split, reaching into the frame buffer by hand, test-pattern caller doing its own render/write
+
+**Input parser**:
+The terminal backend's closed input half (deepening ticket 03): an opaque heap handle the caller feeds the terminal's raw key bytes and a time in milliseconds; poll delivers one engine key event per call and a flag answers the Ctrl-C question. The escape state machine, held-key bits, pending-release ring, event queue rings, and their size constants are the module's secret; the layout table (`input_layout_key`) and the key-event struct remain the test surface.
+_Avoid_: caller-sized parser structs, reaching into parser state
+
+**Mixer**:
+The backend's closed audio half (deepening ticket 03): an opaque heap handle opened at a rate (optionally with the GENMIDI bank attached) that the device callback renders through and the engine's sound modules drive — sfx channel start/params/stop, the music controls, render. The mutex and the OPL player state are the module's secret; the GENMIDI bank type reaches the engine sound glue through the player header (`oplmus.h`) directly.
+_Avoid_: locking the mixer's mutex from outside, mixer structs by value, the mixer header pulling in the OPL player

@@ -16,6 +16,10 @@
 #ifndef DOOMT_AUDIO_H
 #define DOOMT_AUDIO_H
 
+/* The full mixer type is pulled in for the render contract below; the
+ * device only ever calls mix_render through the pointer (the closed
+ * mixer is otherwise none of the device's business).
+ */
 #include "mix.h"
 
 struct audio_device {
@@ -28,7 +32,7 @@ struct audio_device {
  * running, 0 when the game must run silent (no device available, or
  * DOOMT_NOAUDIO set).
  */
-int audio_open(struct audio_device *ad, int rate, struct mix *mix);
+int audio_open(struct audio_device *ad, int rate, mix *mixer);
 
 /* Close the audio output. Safe on a silent device. */
 void audio_close(struct audio_device *ad);

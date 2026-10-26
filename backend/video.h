@@ -9,12 +9,10 @@
  * engine's header, 0xAARRGGBB): the engine and this module must agree
  * on how a pixel reads.
  *
- * Capability detection is likewise pure: a function of the terminal's
- * environment strings, plus pure parsing of the terminal's reply to an
- * XTGETTCAP truecolor query (ticket 07) — so the fallback decision is
- * contract-tested without a terminal. The impure side (sending the
- * query, waiting for the reply) lives in term.c; the combined decision
- * in backend.c.
+ * The header keeps the renderer half plus the one Mode decision call
+ * (deepening spec, Ticket 1). Everything else about detection — the
+ * env-floor ladder — is private (video.c), so "how is the mode
+ * picked?" is answered in one file.
  */
 
 #ifndef DOOMT_VIDEO_H
@@ -26,10 +24,9 @@
 
 /* Rendering modes. Half-blocks: two vertical pixels per cell with
  * 24-bit color, or with 256-color palette entries (VIDEO_MODE_256, the
- * middle tier: everywhere tmux-256color-style TERM already advertises
- * 256 colors, no probe needed). ASCII: glyph shading for terminals
- * without truecolor, 256 colors, or Unicode (GLOSSARY: "ASCII mode" is
- * the fallback path).
+ * middle tier: everywhere a 256color-style TERM advertises the palette).
+ * ASCII: glyph shading for terminals without truecolor, 256 colors, or
+ * Unicode (GLOSSARY: "ASCII mode" is the fallback path).
  */
 enum video_mode {
 	VIDEO_MODE_ASCII,
@@ -85,64 +82,39 @@ size_t video_render(enum video_mode mode, const struct video_grid *grid,
 	const pixel_t *src, int src_w, int src_h,
 	char *out, size_t cap);
 
-/* Which mode this terminal gets, decided purely from its environment:
- * TERM, COLORTERM, and the character-encoding locale. The caller picks
- * the locale string to inspect (LC_ALL, else LC_CTYPE, else LANG) and
- * passes whichever is set. The ladder: truecolor env + Unicode →
- * half-blocks; a `256color` TERM + Unicode → the 256 tier; else ASCII.
- */
-enum video_mode video_detect_mode(const char *term, const char *colorterm,
-	const char *locale);
-
-/* Probe results, one step beyond the environment (tickets 07/08). The
- * environment can lie about truecolor — tmux drops COLORTERM in panes,
- * ssh does not forward it by default — so the layered decision asks
- * the terminal itself and lets a positive answer upgrade the mode.
- * Each dimension uses three states: -1 unknown (nothing answered),
- * 0 answered-no, 1 answered-yes.
- */
-#define VIDEO_PROBE_UNKNOWN (-1)
-
-/* One XTGETTCAP round's answers: truecolor (the RGB/Tc caps) and the
- * color count (Co/colors; 256 or better claims the middle tier).
- */
-struct video_probe {
-	int truecolor;
-	int colors256;
-};
-
-/* The probe's neutral state: both dimensions unknown. */
-#define VIDEO_PROBE_INIT { VIDEO_PROBE_UNKNOWN, VIDEO_PROBE_UNKNOWN }
-
-/* A locale's Unicode-ness (1/0): the half-block glyph needs UTF-8. */
-int video_locale_unicode(const char *locale);
-
-/* Parse the raw reply bytes a terminal sent to the XTGETTCAP query
- * (RGB, Tc, Co — tickets 07/08), accumulating into *acc: 1 when an
- * answer says yes for a dimension (an RGB=8 reply, a Co=256 answer),
- * 0 when the terminal answered and said no, VIDEO_PROBE_UNKNOWN when
- * the buffer holds no complete reply (a query split across reads is
- * simply not parsed yet). A yes is never clobbered by a later no, so
- * per-name replies (kitty, foot) merge safely. Replies must be
- * complete (ESC \ terminated): the caller accumulates bytes and
- * re-parses until both dimensions are known or it times out.
- */
-void video_parse_truecolor_reply(const unsigned char *buf, size_t n,
-	struct video_probe *acc);
-
-/* The nearest xterm-256 palette index (16–231, the 6×6×6 cube) for a
- * pixel: nearest cube level per channel. Indices 0–15 (system colors)
- * are theme-dependent and never emitted.
+/* Which palette index (16–231, the 6×6×6 cube) a pixel gets. Indices
+ * 0–15 (system colors) are theme-dependent and never emitted.
  */
 int video_256_index(pixel_t p);
 
-/* The combined decision: env detection first (floor), then probe
- * answers (ceiling). Probes only ever upgrade — never downgrade a
- * mode the environment already proved — and only with a positive
- * answer AND a positive Unicode signal, since the half-block glyph
- * needs both. Truecolor outranks the 256 tier.
+/* --- The Mode decision (GLOSSARY: "Mode decision") ----------------------------
+ *
+ * The one call that picks the render mode, made once at startup:
+ * the DOOMT_TRUECOLOR/DOOMT_ASCII override is decisive and applied
+ * first — a forced answer is final — and otherwise the environment
+ * strings set the floor (ASCII → 256 → truecolor). Every caller —
+ * game init and --test-pattern alike — goes through this one
+ * function; nothing re-decides on resize.
  */
-enum video_mode video_mode_upgrade(enum video_mode mode,
-	const struct video_probe *probe, int unicode_probe);
+
+/* The decision's inputs: the raw environment strings. NULL and ""
+ * both mean "the environment said nothing here"; force_truecolor and
+ * force_ascii are the DOOMT_TRUECOLOR/DOOMT_ASCII values, where "0"
+ * (or empty) means "not set".
+ */
+struct video_env {
+	const char *term;
+	const char *colorterm;
+	const char *locale;
+	const char *force_truecolor;
+	const char *force_ascii;
+};
+
+/* The Mode decision: the DOOMT_TRUECOLOR/DOOMT_ASCII override is
+ * decisive and applied first, the env strings set the floor otherwise.
+ * Nothing is asked and nothing is waited on. (GLOSSARY: "Mode
+ * decision".)
+ */
+enum video_mode video_decide(const struct video_env *env);
 
 #endif /* DOOMT_VIDEO_H */

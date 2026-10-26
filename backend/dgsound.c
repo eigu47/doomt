@@ -29,6 +29,11 @@
 
 #include "audio.h"
 #include "mix.h"
+/* The GENMIDI bank type and layout come from the player header
+ * directly: the engine sound glue is its remaining consumer, per the
+ * deepening spec (Ticket 3).
+ */
+#include "oplmus.h"
 #include "sfxpcm.h"
 
 /* Referenced by the engine's sound-variable binding when
@@ -56,11 +61,12 @@ static boolean use_sfx_prefix;
 static sfxinfo_t *channels_playing[MIX_SFX_CHANNELS];
 
 /* The audio stream is built once, at the engine's own sample rate
- * (snd_samplerate); the device is opened on top of it.
+ * (snd_samplerate); the device is opened on top of it. NULL until a
+ * module builds it — the handle doubles as the "mixer up" fact
+ * (deepening spec, Ticket 3).
  */
-static struct mix mixer;
+static mix *mixer;
 static struct audio_device audio_dev;
-static int mixer_up;
 
 /* chocolate-doom's GetSfxLumpName: linked sfx follow their link; Doom
  * prefixes lumps with DS.
@@ -120,12 +126,12 @@ static boolean sfx_init(boolean _use_sfx_prefix)
 	use_sfx_prefix = _use_sfx_prefix;
 	memset(channels_playing, 0, sizeof(channels_playing));
 
-	if (mix_init(&mixer, snd_samplerate, NULL) != 0)
+	mixer = mix_new(snd_samplerate, NULL);
+	if (!mixer)
 		return false;
-	mixer_up = 1;
 
 	/* No device is not an error: the game runs silent. */
-	audio_open(&audio_dev, snd_samplerate, &mixer);
+	audio_open(&audio_dev, snd_samplerate, mixer);
 
 	sound_initialized = true;
 	return true;
@@ -138,10 +144,8 @@ static void sfx_shutdown(void)
 
 	sound_initialized = false;
 	audio_close(&audio_dev);
-	if (mixer_up) {
-		mix_shutdown(&mixer);
-		mixer_up = 0;
-	}
+	mix_free(mixer);
+	mixer = NULL;
 }
 
 static int sfx_start(sfxinfo_t *sfxinfo, int channel, int vol, int sep)
@@ -152,14 +156,14 @@ static int sfx_start(sfxinfo_t *sfxinfo, int channel, int vol, int sep)
 		return -1;
 
 	/* A new sound on a channel releases the old one. */
-	mix_stop_sfx(&mixer, channel);
+	mix_stop_sfx(mixer, channel);
 	channels_playing[channel] = NULL;
 
 	if (!cache_sfx(sfxinfo))
 		return -1;
 	cached = sfxinfo->driver_data;
 
-	mix_start_sfx(&mixer, channel, cached->pcm, cached->frames, vol, sep);
+	mix_start_sfx(mixer, channel, cached->pcm, cached->frames, vol, sep);
 	channels_playing[channel] = sfxinfo;
 	return channel;
 }
@@ -169,7 +173,7 @@ static void sfx_stop(int channel)
 	if (!sound_initialized || channel < 0 || channel >= MIX_SFX_CHANNELS)
 		return;
 
-	mix_stop_sfx(&mixer, channel);
+	mix_stop_sfx(mixer, channel);
 	channels_playing[channel] = NULL;
 }
 
@@ -178,7 +182,7 @@ static boolean sfx_is_playing(int channel)
 	if (!sound_initialized || channel < 0 || channel >= MIX_SFX_CHANNELS)
 		return false;
 
-	return mix_sfx_playing(&mixer, channel);
+	return mix_sfx_playing(mixer, channel);
 }
 
 static void sfx_update_params(int channel, int vol, int sep)
@@ -186,7 +190,7 @@ static void sfx_update_params(int channel, int vol, int sep)
 	if (!sound_initialized || channel < 0 || channel >= MIX_SFX_CHANNELS)
 		return;
 
-	mix_params_sfx(&mixer, channel, vol, sep);
+	mix_params_sfx(mixer, channel, vol, sep);
 }
 
 /* Periodic tick: channels whose sound finished release their slot. */
@@ -277,13 +281,13 @@ static boolean music_init(void)
 	 * but when sound effects are disabled (-nosfx / no device) the
 	 * music module initializes alone.
 	 */
-	if (!mixer_up) {
-		if (mix_init(&mixer, snd_samplerate, &genmidi_bank) != 0)
+	if (!mixer) {
+		mixer = mix_new(snd_samplerate, &genmidi_bank);
+		if (!mixer)
 			return false;
-		mixer_up = 1;
-		audio_open(&audio_dev, snd_samplerate, &mixer);
+		audio_open(&audio_dev, snd_samplerate, mixer);
 	} else {
-		mix_music_bank(&mixer, &genmidi_bank);
+		mix_music_bank(mixer, &genmidi_bank);
 	}
 
 	music_initialized = true;
@@ -296,15 +300,15 @@ static void music_shutdown(void)
 		return;
 
 	music_initialized = false;
-	if (mixer_up && !sound_initialized) {
+	if (mixer && !sound_initialized) {
 		/* Music alone owns the mixer (sound effects are off):
 		 * tear it down with the device. When both modules ran,
 		 * sfx_shutdown already closed everything. */
 		audio_close(&audio_dev);
-		mix_shutdown(&mixer);
-		mixer_up = 0;
-	} else if (mixer_up) {
-		mix_music_stop(&mixer);
+		mix_free(mixer);
+		mixer = NULL;
+	} else if (mixer) {
+		mix_music_stop(mixer);
 	}
 }
 
@@ -313,13 +317,13 @@ static void *music_register(void *data, int len)
 	if (!music_initialized)
 		return NULL;
 
-	if (mix_music_load(&mixer, (const unsigned char *)data,
+	if (mix_music_load(mixer, (const unsigned char *)data,
 		(size_t)len) != 0) {
 		fprintf(stderr,
 			"doomt: music lump is not a MUS score; no music\n");
 		return NULL;
 	}
-	return &mixer;
+	return mixer;
 }
 
 static void music_unregister(void *handle)
@@ -327,7 +331,7 @@ static void music_unregister(void *handle)
 	(void)handle;
 	if (!music_initialized)
 		return;
-	mix_music_stop(&mixer);
+	mix_music_stop(mixer);
 }
 
 static void music_play(void *handle, boolean looping)
@@ -335,42 +339,42 @@ static void music_play(void *handle, boolean looping)
 	(void)handle;
 	if (!music_initialized)
 		return;
-	mix_music_play(&mixer, looping ? 1 : 0);
+	mix_music_play(mixer, looping ? 1 : 0);
 }
 
 static void music_stop(void)
 {
 	if (!music_initialized)
 		return;
-	mix_music_stop(&mixer);
+	mix_music_stop(mixer);
 }
 
 static void music_pause(void)
 {
 	if (!music_initialized)
 		return;
-	mix_music_pause(&mixer);
+	mix_music_pause(mixer);
 }
 
 static void music_resume(void)
 {
 	if (!music_initialized)
 		return;
-	mix_music_resume(&mixer);
+	mix_music_resume(mixer);
 }
 
 static void music_set_volume(int volume)
 {
 	if (!music_initialized)
 		return;
-	mix_music_volume(&mixer, volume);
+	mix_music_volume(mixer, volume);
 }
 
 static boolean music_is_playing(void)
 {
 	if (!music_initialized)
 		return false;
-	return mix_music_playing(&mixer) ? true : false;
+	return mix_music_playing(mixer) ? true : false;
 }
 
 static snddevice_t music_devices[] = {

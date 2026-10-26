@@ -33,6 +33,15 @@ struct oplmus_bank;
 /* SFX channels handed to the engine (the engine numbers them 0-15). */
 #define MIX_SFX_CHANNELS 16
 
+/* The channel rule in one place: a channel id indexes only 0-15.
+ * Everything that touches a channel by number (the mixer's own entry
+ * points, the engine sound glue's bookkeeping) guards with this.
+ */
+static inline int mix_channel_ok(int channel)
+{
+	return channel >= 0 && channel < MIX_SFX_CHANNELS;
+}
+
 /* Open a mixer at the given rate. The bank attaches the OPL music
  * player (pass NULL to build the mixer with music unconfigured; the
  * bank is handed over later with mix_music_bank). Returns NULL on

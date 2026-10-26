@@ -79,10 +79,11 @@ CPPFLAGS += -I$(ENGINE_DIR)/doomgeneric -Ibackend/sdlshim \
 	-I$(MINIAUDIO_DIR) -I$(OPL3_DIR)
 
 # Everything upstream except the platform ports (our backend is the port)
-# plus the SDL/allegro sound modules — with FEATURE_SOUND off, the engine's
-# dummy.c provides the sound stubs (topic 05 swaps in our DG sound/music
-# modules). The list is explicit (as upstream's own Makefile is) so a fresh
-# checkout needs no re-scan after the out-of-tree fetch.
+# and the SDL/allegro sound modules — with FEATURE_SOUND always on, the
+# engine's own i_sound.c binds our DG sound/music modules (topic 05) and
+# the dummy.c stubs compile but are never used. The list is explicit (as
+# upstream's own Makefile is) so a fresh checkout needs no re-scan after
+# the out-of-tree fetch.
 ENGINE_SOURCES := \
 	am_map.c \
 	d_event.c \

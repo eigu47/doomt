@@ -152,7 +152,7 @@ static int sfx_start(sfxinfo_t *sfxinfo, int channel, int vol, int sep)
 {
 	struct cached_sfx *cached;
 
-	if (!sound_initialized || channel < 0 || channel >= MIX_SFX_CHANNELS)
+	if (!sound_initialized || !mix_channel_ok(channel))
 		return -1;
 
 	/* A new sound on a channel releases the old one. */
@@ -170,7 +170,7 @@ static int sfx_start(sfxinfo_t *sfxinfo, int channel, int vol, int sep)
 
 static void sfx_stop(int channel)
 {
-	if (!sound_initialized || channel < 0 || channel >= MIX_SFX_CHANNELS)
+	if (!sound_initialized || !mix_channel_ok(channel))
 		return;
 
 	mix_stop_sfx(mixer, channel);
@@ -179,7 +179,7 @@ static void sfx_stop(int channel)
 
 static boolean sfx_is_playing(int channel)
 {
-	if (!sound_initialized || channel < 0 || channel >= MIX_SFX_CHANNELS)
+	if (!sound_initialized || !mix_channel_ok(channel))
 		return false;
 
 	return mix_sfx_playing(mixer, channel);
@@ -187,7 +187,7 @@ static boolean sfx_is_playing(int channel)
 
 static void sfx_update_params(int channel, int vol, int sep)
 {
-	if (!sound_initialized || channel < 0 || channel >= MIX_SFX_CHANNELS)
+	if (!sound_initialized || !mix_channel_ok(channel))
 		return;
 
 	mix_params_sfx(mixer, channel, vol, sep);

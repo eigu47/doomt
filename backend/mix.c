@@ -63,6 +63,10 @@ static void split_gains(int vol, int sep, unsigned int *gl,
 	*gr = (unsigned int)right * 256 / 255;
 }
 
+/* The channel rule one file above (mix.h, mix_channel_ok) says which
+ * channel ids index m->ch; every sfx entry point guards with it.
+ */
+
 mix *mix_new(int rate, const struct oplmus_bank *bank)
 {
 	mix *m = calloc(1, sizeof(*m));
@@ -90,13 +94,11 @@ void mix_music_bank(mix *m, const struct oplmus_bank *bank)
 	pthread_mutex_unlock(&m->lock);
 }
 
-void mix_free(mix *m)
+/* Stop everything the mixer holds: the music player (when a bank is
+ * attached) and every channel's playback. The caller holds the lock.
+ */
+static void mix_clear(mix *m)
 {
-	if (!m)
-		return;
-
-	/* Everything mix_shutdown did, then the handle itself. */
-	pthread_mutex_lock(&m->lock);
 	if (m->music_on) {
 		oplmus_free(&m->music);
 		m->music_on = 0;
@@ -105,6 +107,15 @@ void mix_free(mix *m)
 		m->ch[c].playing = 0;
 		m->ch[c].pcm = NULL;
 	}
+}
+
+void mix_free(mix *m)
+{
+	if (!m)
+		return;
+
+	pthread_mutex_lock(&m->lock);
+	mix_clear(m);
 	pthread_mutex_unlock(&m->lock);
 	pthread_mutex_destroy(&m->lock);
 	free(m);
@@ -113,7 +124,7 @@ void mix_free(mix *m)
 void mix_start_sfx(mix *m, int channel, const int16_t *pcm,
 	size_t frames, int vol, int sep)
 {
-	if (channel < 0 || channel >= MIX_SFX_CHANNELS)
+	if (!mix_channel_ok(channel))
 		return;
 
 	pthread_mutex_lock(&m->lock);
@@ -129,7 +140,7 @@ void mix_start_sfx(mix *m, int channel, const int16_t *pcm,
 
 void mix_params_sfx(mix *m, int channel, int vol, int sep)
 {
-	if (channel < 0 || channel >= MIX_SFX_CHANNELS)
+	if (!mix_channel_ok(channel))
 		return;
 
 	pthread_mutex_lock(&m->lock);
@@ -142,7 +153,7 @@ void mix_params_sfx(mix *m, int channel, int vol, int sep)
 
 void mix_stop_sfx(mix *m, int channel)
 {
-	if (channel < 0 || channel >= MIX_SFX_CHANNELS)
+	if (!mix_channel_ok(channel))
 		return;
 
 	pthread_mutex_lock(&m->lock);
@@ -155,7 +166,7 @@ int mix_sfx_playing(mix *m, int channel)
 {
 	int playing;
 
-	if (channel < 0 || channel >= MIX_SFX_CHANNELS)
+	if (!mix_channel_ok(channel))
 		return 0;
 
 	pthread_mutex_lock(&m->lock);
@@ -174,39 +185,40 @@ int mix_music_load(mix *m, const unsigned char *data, size_t len)
 	return rc;
 }
 
+/* The void music controls share one shape: the lock is taken for the
+ * length of one player call (mix.h's locking seam). The two controls
+ * that return a value (mix_music_load above, mix_music_playing below)
+ * stay written out for their return values.
+ */
+#define MIX_MUSIC_VOID(call) do { \
+	pthread_mutex_lock(&m->lock); \
+	(call); \
+	pthread_mutex_unlock(&m->lock); \
+} while (0)
+
 void mix_music_play(mix *m, int looping)
 {
-	pthread_mutex_lock(&m->lock);
-	oplmus_play(&m->music, looping);
-	pthread_mutex_unlock(&m->lock);
+	MIX_MUSIC_VOID(oplmus_play(&m->music, looping));
 }
 
 void mix_music_stop(mix *m)
 {
-	pthread_mutex_lock(&m->lock);
-	oplmus_stop(&m->music);
-	pthread_mutex_unlock(&m->lock);
+	MIX_MUSIC_VOID(oplmus_stop(&m->music));
 }
 
 void mix_music_pause(mix *m)
 {
-	pthread_mutex_lock(&m->lock);
-	oplmus_pause(&m->music);
-	pthread_mutex_unlock(&m->lock);
+	MIX_MUSIC_VOID(oplmus_pause(&m->music));
 }
 
 void mix_music_resume(mix *m)
 {
-	pthread_mutex_lock(&m->lock);
-	oplmus_resume(&m->music);
-	pthread_mutex_unlock(&m->lock);
+	MIX_MUSIC_VOID(oplmus_resume(&m->music));
 }
 
 void mix_music_volume(mix *m, int vol)
 {
-	pthread_mutex_lock(&m->lock);
-	oplmus_set_volume(&m->music, vol);
-	pthread_mutex_unlock(&m->lock);
+	MIX_MUSIC_VOID(oplmus_set_volume(&m->music, vol));
 }
 
 int mix_music_playing(mix *m)

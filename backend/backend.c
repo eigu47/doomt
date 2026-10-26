@@ -11,8 +11,8 @@
  *                 terminal's current size, and writes the
  *                 escape-sequence bytes to stdout.
  *   DG_Init       enters the terminal's game mode (term.c), makes the
- *                 one Mode decision (video.c, after raw mode is on),
- *                 then opens the video output.
+ *                 one Mode decision (video.c), then opens the video
+ *                 output.
  *   DG_GetKey     drains the terminal's raw key bytes through the pure
  *                 parser (input.c) and hands the engine one event per
  *                 call; it runs on the engine's tic clock.
